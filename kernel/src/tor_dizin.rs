@@ -35,6 +35,8 @@ pub async fn yedekten_getir(yol: &str, en_fazla: usize) -> Result<(Vec<u8>, [u8;
     hedefler.extend(OTORITELER.iter().map(|o| (o.ip, o.orport, o.rsa)));
     let mut son_hata = String::from("hiç hedef denenmedi");
     for (ip, port, rsa) in hedefler.into_iter().take(14) {
+        // yalnızca çekirdeğe SABİTLENMİŞ röleler: çıkış filtresine kaydedilir
+        crate::cikis::izin_ver(ip, port);
         match hizli_getir(ip, port, &rsa, yol, en_fazla).await {
             Ok(g) => return Ok((g, ip)),
             Err(e) => {
@@ -152,7 +154,8 @@ pub async fn yol_devresi(o: &Onyukleme, son_bayrak: u16, port: Option<u16>) -> R
         roleler[1].ip[0], roleler[1].ip[1], roleler[1].ip[2], roleler[1].ip[3],
         roleler[2].ip[0], roleler[2].ip[1], roleler[2].ip[2], roleler[2].ip[3]
     );
-    // devre
+    // devre: giriş rölesi, İMZASI DOĞRULANMIŞ uzlaşıdan seçildi; çıkış filtresine kaydedilir
+    crate::cikis::izin_ver(roleler[0].ip, roleler[0].orport);
     let akis = tcpip::baglan(roleler[0].ip, roleler[0].orport).await.map_err(|e| format!("TCP: {:?}", e))?;
     let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
     let b = tor::baglan(t, roleler[0].ip, Some(&roleler[0].rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;

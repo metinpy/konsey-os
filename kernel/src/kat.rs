@@ -110,9 +110,10 @@ fn ed25519() -> bool {
 
 /// (toplam, geçen) döndürür; her sınamanın sonucunu yazdırır.
 pub fn calistir() -> (usize, usize) {
-    let sinamalar: [(&str, fn() -> bool); 11] = [
+    let sinamalar: [(&str, fn() -> bool); 12] = [
         ("AES-128-CTR", crate::tor_devre::ctr_kat),
         ("tarih hesabı", crate::zaman::sinama),
+        ("çıkış filtresi", crate::cikis::sinama),
         ("SHA-1", sha1),
         ("SHA-256", sha256),
         ("SHA-512", sha512),

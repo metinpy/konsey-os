@@ -221,6 +221,10 @@ impl VirtioAg {
         if cerceve.len() + BASLIK > TAMPON {
             return;
         }
+        // TEK ÇIKIŞ NOKTASI (T6): çıkış filtresinden geçemeyen çerçeve cihaza HİÇ verilmez.
+        if !crate::cikis::filtre(cerceve) {
+            return;
+        }
         unsafe {
             let tampon = (self.ofset + self.tx_tampon.as_u64()).as_mut_ptr::<u8>();
             core::ptr::write_bytes(tampon, 0, BASLIK);

@@ -41,6 +41,7 @@ macro_rules! yazdirln {
 mod ag;
 mod apic;
 mod bellek;
+mod cikis;
 mod ekran;
 mod gdt;
 mod gorev;
@@ -60,7 +61,6 @@ mod tor_dizin;
 mod tor_guven;
 mod tor_uzlasi;
 mod zaman;
-mod sinama_roleleri;
 
 pub fn _yazdir(args: fmt::Arguments) {
     let _ = seri::Seri.write_fmt(args);
@@ -270,6 +270,8 @@ async fn klavye_gorevi() {
 }
 
 /// Görev C: DHCP ile adres al, ana makinedeki sunucuya bağlan, veri alışverişi yap, bağlantıyı kapat.
+/// Görev C (T6 sınaması): DHCP ile adres al; çıkış filtresi uygulama yolunu ENGELLEMELİ.
+/// (Önceki sürüm ana makinedeki sunucuya doğrudan TCP açardı; artık böyle bir yol YOKTUR.)
 async fn ag_sinamasi() {
     match tcpip::adres_bekle(15_000).await {
         Ok(a) => yazdirln!("[görev C] DHCP adresi: {}", a),
@@ -278,229 +280,28 @@ async fn ag_sinamasi() {
             return;
         }
     }
-    let mut akis = match tcpip::baglan([10, 0, 2, 2], 7777).await {
-        Ok(a) => a,
-        Err(e) => {
-            yazdirln!("[görev C] bağlantı kurulamadı: {:?}", e);
-            return;
+    // 1) ham sızıntı çerçeveleri doğrudan cihaz katmanına verilir: hiçbiri ağa çıkmamalı
+    let (gonderilen, dusen) = tcpip::sizinti_denemesi();
+    yazdirln!(
+        "[görev C] ÇIKIŞ FİLTRESİ: {} sızıntı çerçevesi denendi, {} düşürüldü{}",
+        gonderilen,
+        dusen,
+        if gonderilen as u64 == dusen { " (hepsi)" } else { "  <-- BAŞARISIZ" }
+    );
+    // 2) uygulama yolundan izinsiz doğrudan TCP: SYN'ler düşer, bağlantı kurulamaz
+    match tcpip::baglan([10, 0, 2, 2], 7777).await {
+        Ok(a) => {
+            yazdirln!("[görev C] BAŞARISIZ: izinsiz doğrudan TCP bağlantısı kuruldu!");
+            a.kapat().await;
         }
-    };
-    yazdirln!("[görev C] TCP bağlantısı kuruldu");
-    if akis.yaz_hepsi("merhaba KonseyOS çekirdeği\n".as_bytes()).await.is_err() {
-        yazdirln!("[görev C] gönderme hatası");
-        return;
+        Err(e) => yazdirln!("[görev C] izinsiz doğrudan TCP ENGELLENDİ (beklenen): {:?}", e),
     }
-    let mut tampon = [0u8; 256];
-    let mut toplam = Vec::new();
-    loop {
-        match akis.oku(&mut tampon).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => toplam.extend_from_slice(&tampon[..n]),
-        }
-    }
-    match core::str::from_utf8(&toplam) {
-        Ok(m) => yazdirln!("[görev C] yanıt: {}", m.trim_end()),
-        Err(_) => yazdirln!("[görev C] yanıt: {} bayt", toplam.len()),
-    }
-    akis.kapat().await;
-    yazdirln!("[görev C] bağlantı kapatıldı; ağ sınaması tamam");
-}
-
-/// GELİŞTİRME SINAMASI (T1): gerçek Tor rölelerine TLS el sıkışması. Bu adresler yerel Tor önbelleğinden
-/// (role_sec.py) alınmış, DOĞRULANMAMIŞ sınama röleleridir. Güvenilir röle listesi DEĞİLDİR (bkz. T4).
-/// (IP, port, beklenen RSA kimlik parmak izi hex) — parmak izleri de aynı yerel önbellekten.
-const SINAMA_ROLELERI: [([u8; 4], u16, &str); 5] = [
-    ([96, 9, 98, 148], 443, "0024fbf8aa8ece3bac3e0c4383955c4bdd2b9866"),
-    ([64, 65, 62, 145], 443, "0040e1791755d340ba8109f4c1849666582cf56c"),
-    ([31, 207, 35, 64], 443, "0044397fcd618da67a4ef686c00593aa3445f3c6"),
-    ([185, 103, 110, 237], 443, "0053506547b7501a0b8c330ae4adc2ec9a3af94f"),
-    ([192, 42, 116, 65], 443, "0055db090820d7c08999ec1598fd6ea6365861ad"),
-];
-
-fn parmak_izi(hex: &str) -> [u8; 20] {
-    tor::hex_coz(hex).and_then(|v| <[u8; 20]>::try_from(v).ok()).expect("sınama parmak izi bozuk")
-}
-
-/// Gerçek rölenin CERTS verisini bilerek bozar; her bozulma REDDEDİLMELİ. Dönüş: (reddedilen, toplam).
-fn certs_olumsuz_sinama(certs_yuku: &[u8], tls_sert: &[u8], beklenen: &[u8; 20]) -> (usize, usize) {
-    use crate::tor_sertifika::{certs_ayristir, kimlik_dogrula};
-    let simdi = (crate::zaman::simdi_unix() / 3600) as u32;
-    let mut reddedilen = 0;
-    let mut toplam = 0;
-    let temel = certs_ayristir(certs_yuku).expect("kendi CERTS verisi ayrıştırılamadı");
-    // 0) bozulmamış hâli kabul edilmeli (aksi halde diğer testler anlamsız)
-    assert!(kimlik_dogrula(&temel, tls_sert, simdi, Some(beklenen)).is_ok(), "bozulmamış CERTS reddedildi");
-    // 1) her sertifika türünün ortasındaki bir baytı ve son baytını çevir
-    for i in 0..temel.len() {
-        // Yalnızca kimlik zincirinde KULLANILAN türler (2, 4, 5, 7). Tür 1 (eski RSA bağlantı sertifikası)
-        // bu istemcide hiç kullanılmaz; bozulması kimlik kanıtını etkilemez.
-        if !matches!(temel[i].0, 2 | 4 | 5 | 7) {
-            continue;
-        }
-        for yer in [0usize, 1] {
-            let mut kopya = temel.clone();
-            let uz = kopya[i].1.len();
-            let konum = if yer == 0 { uz / 2 } else { uz - 1 };
-            kopya[i].1[konum] ^= 0x01;
-            toplam += 1;
-            if kimlik_dogrula(&kopya, tls_sert, simdi, Some(beklenen)).is_err() {
-                reddedilen += 1;
-            } else {
-                yazdirln!("[görev D]   UYARI: tür {} sertifikasında {}. bayt bozuldu, yine de kabul edildi", kopya[i].0, konum);
-            }
-        }
-    }
-    // 2) başka bir TLS sertifikası (saldırgan kendi TLS anahtarıyla bağlanıyor)
-    let mut baska = tls_sert.to_vec();
-    let son = baska.len() - 1;
-    baska[son] ^= 0x01;
-    toplam += 1;
-    if kimlik_dogrula(&temel, &baska, simdi, Some(beklenen)).is_err() {
-        reddedilen += 1;
-    }
-    // 3) yanlış beklenen kimlik
-    let mut yanlis = *beklenen;
-    yanlis[0] ^= 0x01;
-    toplam += 1;
-    if matches!(kimlik_dogrula(&temel, tls_sert, simdi, Some(&yanlis)), Err(tor_sertifika::Hata::KimlikUyusmuyor)) {
-        reddedilen += 1;
-    }
-    // 4) süresi dolmuş sayılan zaman (çok ileri bir tarih)
-    toplam += 1;
-    if kimlik_dogrula(&temel, tls_sert, u32::MAX / 2, Some(beklenen)).is_err() {
-        reddedilen += 1;
-    }
-    // 5) eksik sertifika (tür 7 çıkarıldı)
-    let mut eksik = temel.clone();
-    eksik.retain(|(t, _)| *t != 7);
-    toplam += 1;
-    if kimlik_dogrula(&eksik, tls_sert, simdi, Some(beklenen)).is_err() {
-        reddedilen += 1;
-    }
-    (reddedilen, toplam)
-}
-
-/// 3 atlamalı devre kurar (yeni TCP + TLS + Tor bağlantısı; her dizin isteği için ayrı devre).
-async fn devre_kur() -> Result<tor_devre::Devre, alloc::string::String> {
-    use sinama_roleleri::SINAMA_DEVRESI as R;
-    let akis = tcpip::baglan(R[0].ip, R[0].port).await.map_err(|e| alloc::format!("TCP: {:?}", e))?;
-    let t = tls::baglan(akis).await.map_err(|e| alloc::format!("TLS: {:?}", e))?;
-    let b = tor::baglan(t, R[0].ip, Some(&R[0].rsa)).await.map_err(|e| alloc::format!("Tor bağlantısı: {:?}", e))?;
-    let mut devre = tor_devre::Devre::olustur(b, &R[0].rsa, &R[0].ntor).await.map_err(|e| alloc::format!("1. atlama: {:?}", e))?;
-    for (n, r) in R.iter().enumerate().skip(1) {
-        devre.uzat(r.ip, r.port, &r.rsa, &r.ed, &r.ntor).await.map_err(|e| alloc::format!("{}. atlama: {:?}", n + 1, e))?;
-    }
-    Ok(devre)
-}
-
-/// Görev D (T3 sınaması): olumsuz durumlar, 3 atlamalı devre, dizin indirme, bütünlük ve SENDME akış denetimi.
-async fn devre_sinamasi() {
-    use sinama_roleleri::{SINAMA_DEVRESI as R, SINAMA_MIKRO_OZETLERI as OZETLER};
-    if tcpip::adres_bekle(20_000).await.is_err() {
-        return;
-    }
-    yazdirln!("[görev D] ntor olumsuz sınaması (yanlış AUTH, sıfır nokta, kısa yanıt): {}",
-        if tor_devre::ntor_olumsuz_sinama() { "tamam, hepsi reddedildi" } else { "BAŞARISIZ" });
-
-    // 1) olumsuz: yanlış ntor anahtarı (B) ile devre kurulmaya çalışılırsa REDDEDİLMELİ
-    {
-        let ayar = async {
-            let akis = tcpip::baglan(R[0].ip, R[0].port).await.ok()?;
-            let t = tls::baglan(akis).await.ok()?;
-            tor::baglan(t, R[0].ip, Some(&R[0].rsa)).await.ok()
-        };
-        match ayar.await {
-            Some(b) => {
-                let mut ntor = R[0].ntor;
-                ntor[5] ^= 0x01;
-                match tor_devre::Devre::olustur(b, &R[0].rsa, &ntor).await {
-                    Err(e) => yazdirln!("[görev D] yanlış ntor anahtarıyla devre REDDEDİLDİ (beklenen): {:?}", e),
-                    Ok(_) => yazdirln!("[görev D] BAŞARISIZ: yanlış ntor anahtarıyla devre kabul edildi!"),
-                }
-            }
-            None => {
-                yazdirln!("[görev D] röleye bağlanılamadı");
-                return;
-            }
-        }
-    }
-
-    // 2) devre 1: küçük dizin isteği + bütünlük
-    let mut devre = match devre_kur().await {
-        Ok(d) => d,
-        Err(e) => {
-            yazdirln!("[görev D] devre kurulamadı: {}", e);
-            return;
-        }
-    };
-    yazdirln!("[görev D] DEVRE TAMAM: {} atlamalı (ntor + katmanlı şifreleme)", devre.atlama_sayisi());
-    let mut yol = alloc::string::String::from("/tor/micro/d/");
-    for (i, o) in OZETLER.iter().enumerate() {
-        if i > 0 {
-            yol.push('-');
-        }
-        yol.push_str(o);
-    }
-    let istek = alloc::format!("GET {} HTTP/1.0\r\nAccept-Encoding: identity\r\n\r\n", yol);
-    match devre.dizin_istegi(istek.as_bytes(), 2 * 1024 * 1024, 2 * 1024 * 1024).await {
-        Ok((yanit, _toplam, sendme)) => {
-            let ilk = yanit.iter().position(|&c| c == b'\r').unwrap_or(0).min(60);
-            yazdirln!(
-                "[görev D] DİZİN YANITI: {} bayt (~{} hücre), {} devre SENDME'i gönderildi; ilk satır: {}",
-                yanit.len(),
-                yanit.len() / 498 + 1,
-                sendme,
-                core::str::from_utf8(&yanit[..ilk]).unwrap_or("?")
-            );
-            // bütünlük: gövdedeki her mikro-tanımlayıcının SHA-256'sı, istediğimiz özetlerden biri olmalı
-            let govde_basi = yanit.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4).unwrap_or(0);
-            let metin = core::str::from_utf8(&yanit[govde_basi..]).unwrap_or("");
-            let mut eslesen = 0;
-            let mut eslesmeyen = 0;
-            let mut baslangiclar: alloc::vec::Vec<usize> = metin.match_indices("onion-key\n").map(|(i, _)| i).collect();
-            baslangiclar.push(metin.len());
-            for w in baslangiclar.windows(2) {
-                use sha2::Digest;
-                let ozet = tor_devre::base64_dolgusuz(&sha2::Sha256::digest(metin[w[0]..w[1]].as_bytes()));
-                if OZETLER.contains(&ozet.as_str()) {
-                    eslesen += 1;
-                } else {
-                    eslesmeyen += 1;
-                }
-            }
-            yazdirln!("[görev D] BÜTÜNLÜK: {} mikro-tanımlayıcı istenen özetle eşleşti, {} eşleşmedi", eslesen, eslesmeyen);
-        }
-        Err(e) => yazdirln!("[görev D] dizin isteği başarısız: {:?}", e),
-    }
-    devre.kapat().await;
-
-    // 3) devre 2 (taze): tüm sıkıştırılmış uzlaşı. Devre penceresi 1000 hücre; SENDME doğru değilse röle
-    // göndermeyi keser ve bu istek TAKILIR.
-    let mut devre = match devre_kur().await {
-        Ok(d) => d,
-        Err(e) => {
-            yazdirln!("[görev D] 2. devre kurulamadı: {}", e);
-            return;
-        }
-    };
-    let t0 = gorev::simdi_ms();
-    let istek2 = "GET /tor/status-vote/current/consensus-microdesc.z HTTP/1.0\r\nAccept-Encoding: deflate\r\n\r\n";
-    match devre.dizin_istegi(istek2.as_bytes(), 16 * 1024 * 1024, 512).await {
-        Ok((bas, toplam, sendme)) => {
-            let ilk = bas.iter().position(|&c| c == b'\r').unwrap_or(0).min(60);
-            yazdirln!(
-                "[görev D] UZLAŞI İNDİRİLDİ: {} bayt (~{} hücre), {} devre SENDME'i gönderildi, {} sn; ilk satır: {}",
-                toplam,
-                toplam / 498 + 1,
-                sendme,
-                (gorev::simdi_ms() - t0) / 1000,
-                core::str::from_utf8(&bas[..ilk]).unwrap_or("?")
-            );
-        }
-        Err(e) => yazdirln!("[görev D] uzlaşı indirilemedi: {:?}", e),
-    }
-    devre.kapat().await;
-    yazdirln!("[görev D] T3 sınaması bitti");
+    yazdirln!(
+        "[görev C] filtre özeti: geçen {} çerçeve, düşen {} ({})",
+        cikis::GECEN.load(core::sync::atomic::Ordering::Relaxed),
+        cikis::DUSEN.load(core::sync::atomic::Ordering::Relaxed),
+        cikis::dusme_ozeti()
+    );
 }
 
 /// Görev D (T4 sınaması): sabitlenmiş otoritelerle imzalı uzlaşıyı doğrula, olumsuz durumları dene, yolu kur.
@@ -654,67 +455,6 @@ async fn t5_sinamasi() {
         }
     }
     yazdirln!("[görev D] T5 sınaması bitti");
-}
-
-/// Görev D (T2 sınaması, artık kullanılmıyor): bir Tor rölesiyle TLS + Tor bağlantı el sıkışması.
-#[allow(dead_code)]
-async fn tls_sinamasi() {
-    if tcpip::adres_bekle(20_000).await.is_err() {
-        return;
-    }
-    for (ip, port, kimlik_hex) in SINAMA_ROLELERI {
-        let beklenen = parmak_izi(kimlik_hex);
-        yazdirln!("[görev D] röle {}.{}.{}.{}:{} için TLS+Tor deneniyor...", ip[0], ip[1], ip[2], ip[3], port);
-        let akis = match tcpip::baglan(ip, port).await {
-            Ok(a) => a,
-            Err(e) => {
-                yazdirln!("[görev D]   TCP kurulamadı: {:?}", e);
-                continue;
-            }
-        };
-        let t = match tls::baglan(akis).await {
-            Ok(t) => t,
-            Err(e) => {
-                yazdirln!("[görev D]   TLS hatası: {:?}", e);
-                continue;
-            }
-        };
-        let tls_sert = tls::son_sertifika().unwrap_or_default();
-        yazdirln!("[görev D] TLS tamam: {} ; uç sertifika {} bayt", tls::son_surum(), tls_sert.len());
-        match tor::baglan(t, ip, Some(&beklenen)).await {
-            Ok(b) => {
-                yazdirln!(
-                    "[görev D] TOR BAĞLANTISI TAMAM: sürüm {} ; RSA kimlik {} ; Ed25519 kimlik {}",
-                    b.surum,
-                    tor::hex(&b.kimlik.rsa_parmak_izi),
-                    tor::hex(&b.kimlik.ed25519_kimlik)
-                );
-                if let Some(a) = b.gorulen_adresimiz {
-                    yazdirln!("[görev D]   röle bizi şu adreste görüyor: {}.{}.{}.{}", a[0], a[1], a[2], a[3]);
-                }
-                let (red, toplam) = certs_olumsuz_sinama(&b.certs_yuku, &tls_sert, &beklenen);
-                yazdirln!("[görev D] OLUMSUZ SINAMA: {}/{} bozulma reddedildi", red, toplam);
-                if red != toplam {
-                    yazdirln!("[görev D] BAŞARISIZ: bozuk kimlik kanıtı kabul edildi!");
-                }
-                b.kapat().await;
-                // yanlış beklenen kimlikle aynı röleye bağlanmak REDDEDİLMELİ
-                if let Ok(akis2) = tcpip::baglan(ip, port).await {
-                    if let Ok(t2) = tls::baglan(akis2).await {
-                        let mut yanlis = beklenen;
-                        yanlis[19] ^= 0x80;
-                        match tor::baglan(t2, ip, Some(&yanlis)).await {
-                            Err(e) => yazdirln!("[görev D] yanlış kimlikle bağlantı REDDEDİLDİ (beklenen): {:?}", e),
-                            Ok(_) => yazdirln!("[görev D] BAŞARISIZ: yanlış kimlikle bağlantı kabul edildi!"),
-                        }
-                    }
-                }
-                return;
-            }
-            Err(e) => yazdirln!("[görev D]   Tor el sıkışması başarısız: {:?}", e),
-        }
-    }
-    yazdirln!("[görev D] HİÇBİR röleyle Tor bağlantısı kurulamadı");
 }
 
 /// Bir bloğu 0xAA ile doldurup serbest bırakır, sonra aynı adresi okur: ayırıcının bağlı-liste

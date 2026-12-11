@@ -47,6 +47,20 @@ pub fn kur(mut cihaz: VirtioAg) {
     *YIGIN.lock() = Some(Yigin { cihaz, arayuz, soketler, dhcp, adres: None });
 }
 
+/// YALNIZCA SINAMA: sızıntı çerçevelerini cihaz katmanına (filtreli `gonder`) doğrudan verir. Filtre çalışıyorsa
+/// hiçbiri ağa çıkmaz. (Filtreyi atlamaz; tersine, atlanamadığını kanıtlamak içindir.)
+pub fn sizinti_denemesi() -> (usize, u64) {
+    use core::sync::atomic::Ordering;
+    let mut koruma = YIGIN.lock();
+    let Some(y) = koruma.as_mut() else { return (0, 0) };
+    let once = crate::cikis::DUSEN.load(Ordering::Relaxed);
+    let cerceveler = crate::cikis::sizinti_cerceveleri();
+    for (_, c) in cerceveler.iter() {
+        y.cihaz.gonder(c);
+    }
+    (cerceveler.len(), crate::cikis::DUSEN.load(Ordering::Relaxed) - once)
+}
+
 /// Yığını bir adım ilerletir (yürütücü her turda çağırır).
 pub fn yokla() {
     let mut koruma = YIGIN.lock();
