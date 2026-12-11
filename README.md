@@ -1,6 +1,6 @@
 # KonseyOS çekirdeği (Rust)
 
-Sıfırdan yazılan x86_64 çekirdek. Çalıştırma: ./calistir.sh (QEMU gerekir). Seri günlük: seri.log.
+Sıfırdan yazılan x86_64 çekirdek. Çalıştırma: `./calistir.sh` (QEMU gerekir). Seri günlük: `seri.log`.
 
 ## Durum
 
@@ -15,5 +15,14 @@ Sıfırdan yazılan x86_64 çekirdek. Çalıştırma: ./calistir.sh (QEMU gereki
 
 ## Anonimlik
 
-Gereksinimler ve test yöntemleri: ../anonimlik/SARTNAME.md.
-Bu çekirdekte şu an yalnızca G6nın
+Gereksinimler ve test yöntemleri: `../anonimlik/SARTNAME.md`.
+
+Bu çekirdekte şu an yalnızca G6'nın bir parçası var: çekirdek yığınında serbest bırakılan bellek
+anında sıfırlanıyor (çekirdeğin kendi öz-sınaması geçiyor). Fiziksel kareler kapanışta henüz silinmiyor.
+Ağ yığını ve Tor olmadığı için çekirdek **anonim değildir**; diğer maddeler sağlanmıyor.
+
+## Bilinen sınırlar
+
+- Klavye şimdilik ABD düzeninde (Türkçe Q düzeni sonraki iş).
+- Ekran dolunca baştan başlıyor (kaydırma yok).
+- Yalnızca BIOS önyükleme, yalnızca QEMU'da denendi; gerçek donanımda denenmedi.
