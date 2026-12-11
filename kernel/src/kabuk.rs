@@ -264,7 +264,7 @@ impl Kabuk {
             "sinama" | "sınama" => self.sinama().await,
             "filtre" => crate::ag_sinamasi().await,
             "yenidenbaslat" | "yenidenbaşlat" => Self::yeniden_baslat(),
-            "kapat" => uyari("ACPI kapatma henüz yok. Güç düğmesini basılı tutun. (RAM kapanışta SİLİNMEZ.)"),
+            "kapat" => Self::kapat(),
             _ => hata(&format!("bilinmeyen komut: {} ('yardim' yazın)", ad)),
         }
     }
@@ -288,7 +288,8 @@ impl Kabuk {
             ("baglantilar", "son sayfanın bağlantıları"),
             ("sinama", "HTTPS sertifika doğrulama sınamaları (~3 dk)"),
             ("filtre", "çıkış filtresi sızıntı sınaması"),
-            ("yenidenbaslat", "yeniden başlat"),
+            ("yenidenbaslat", "gizli verileri sil, yeniden başlat"),
+            ("kapat", "gizli verileri sil, ACPI ile kapat"),
         ] {
             yazdirln!("  \x01{:<14}\x02 {}", k, a);
         }
@@ -306,7 +307,7 @@ impl Kabuk {
     fn bellek() {
         let (kul, bos) = crate::bellek::yigin_kullanim();
         yazdirln!("Çekirdek yığını: {} KiB kullanımda, {} KiB boş (toplam {} KiB)", kul / 1024, bos / 1024, (kul + bos) / 1024);
-        yazdirln!("Serbest bırakılan bellek sıfırlanır (SARTNAME G6); kapanışta RAM silme YOK.");
+        yazdirln!("Serbest bırakılan bellek sıfırlanır; kapat/yenidenbaslat bilinen gizli verileri siler (tam RAM silme DEĞİL).");
     }
 
     fn zaman() {
@@ -358,6 +359,16 @@ impl Kabuk {
                     zaman::tarih_yaz(o.uzlasi.gecerli_baslangic),
                     zaman::tarih_yaz(o.uzlasi.gecerlilik_sonu)
                 );
+                let girisler = tor_dizin::giris_listesi();
+                if girisler.is_empty() {
+                    yazdirln!("  giriş rölesi: henüz seçilmedi (ilk bağlantıda seçilir, oturum boyunca sabit kalır)");
+                }
+                for r in girisler {
+                    if let Some(i) = o.uzlasi.dizin_bul(&r) {
+                        let ip = o.uzlasi.roleler[i].ip;
+                        yazdirln!("  giriş rölesi (oturum boyunca sabit): {}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], o.uzlasi.roleler[i].orport);
+                    }
+                }
             }
         }
     }
@@ -451,20 +462,13 @@ impl Kabuk {
     }
 
     fn yeniden_baslat() {
-        yazdirln!("Yeniden başlatılıyor... (RAM'in içeriği SİLİNMEZ)");
-        unsafe {
-            // 8042 klavye denetleyicisiyle sıfırlama darbesi
-            let mut durum = x86_64::instructions::port::Port::<u8>::new(0x64);
-            for _ in 0..100_000 {
-                if durum.read() & 0x02 == 0 {
-                    break;
-                }
-            }
-            durum.write(0xFE);
-        }
-        loop {
-            x86_64::instructions::hlt();
-        }
+        yazdirln!("Bilinen gizli veriler siliniyor, sonra yeniden başlatılacak...");
+        crate::guc::yeniden_baslat();
+    }
+
+    fn kapat() {
+        yazdirln!("Bilinen gizli veriler siliniyor, sonra ACPI ile kapatılacak...");
+        crate::guc::kapat();
     }
 
     // ---------------------------------------------------------------- web

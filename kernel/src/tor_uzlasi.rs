@@ -462,17 +462,43 @@ impl Uzlasi {
         secilen
     }
 
-    /// Verilen son röleye göre giriş ve orta röleyi seçer (ayrı röle, ayrı /16).
-    pub fn yol_tamamla(&self, son: usize) -> Option<[usize; 3]> {
+    /// RSA kimliğine göre röle dizini.
+    pub fn dizin_bul(&self, rsa: &[u8; 20]) -> Option<usize> {
+        self.roleler.iter().position(|r| &r.rsa == rsa)
+    }
+
+    fn ayri_roleler(&self, a: usize, b: usize) -> bool {
+        self.roleler[a].rsa != self.roleler[b].rsa && self.roleler[a].ip[..2] != self.roleler[b].ip[..2]
+    }
+
+    /// `i` rölesi, `son` çıkışıyla birlikte GİRİŞ (guard) olarak kullanılabilir mi?
+    pub fn giris_uygun(&self, i: usize, son: usize) -> bool {
+        let gerekli = R_RUNNING | R_VALID | R_FAST | R_STABLE | R_GUARD;
+        let r = &self.roleler[i];
+        r.bayraklar & (gerekli | R_BADEXIT) == gerekli && r.orport != 0 && self.ayri_roleler(i, son)
+    }
+
+    /// Bant genişliğiyle orantılı yeni bir giriş rölesi örnekler.
+    pub fn giris_ornekle(&self, son: usize) -> Option<usize> {
+        let adaylar: Vec<usize> = (0..self.roleler.len()).filter(|&i| self.giris_uygun(i, son)).collect();
+        agirlikli_sec(&self.roleler, &adaylar)
+    }
+
+    /// Verilen son röleye göre giriş ve orta röleyi seçer (ayrı röle, ayrı /16). `giris` verilirse (oturumun kalıcı
+    /// giriş rölesi) o kullanılır; verilmezse yeni örneklenir.
+    pub fn yol_tamamla(&self, son: usize, giris: Option<usize>) -> Option<[usize; 3]> {
         let temel = R_RUNNING | R_VALID | R_FAST | R_STABLE;
         let uygun = |i: &usize, gerekli: u16| {
             let r = &self.roleler[*i];
             r.bayraklar & (gerekli | R_BADEXIT) == gerekli && r.orport != 0
         };
-        let ayri = |a: usize, b: usize| self.roleler[a].rsa != self.roleler[b].rsa && self.roleler[a].ip[..2] != self.roleler[b].ip[..2];
+        let ayri = |a: usize, b: usize| self.ayri_roleler(a, b);
         let tum: Vec<usize> = (0..self.roleler.len()).collect();
-        let giris_adaylari: Vec<usize> = tum.iter().copied().filter(|i| uygun(i, temel | R_GUARD) && ayri(*i, son)).collect();
-        let giris = agirlikli_sec(&self.roleler, &giris_adaylari)?;
+        let _ = temel;
+        let giris = match giris {
+            Some(g) => g,
+            None => self.giris_ornekle(son)?,
+        };
         let orta_adaylari: Vec<usize> =
             tum.iter().copied().filter(|i| uygun(i, R_RUNNING | R_VALID | R_FAST) && ayri(*i, giris) && ayri(*i, son)).collect();
         let orta = agirlikli_sec(&self.roleler, &orta_adaylari)?;

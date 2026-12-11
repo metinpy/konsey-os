@@ -9,6 +9,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
+use spin::Mutex;
 
 /// Bir röleye CREATE_FAST dizin devresiyle bağlanır ve tek bir GET yapar; HTTP gövdesini döndürür.
 pub async fn hizli_getir(ip: [u8; 4], port: u16, rsa: &[u8; 20], yol: &str, en_fazla: usize) -> Result<Vec<u8>, String> {
@@ -102,6 +103,59 @@ pub fn mikro_parcala(metin: &str) -> Vec<([u8; 32], &str)> {
 
 /// Uzlaşıdan 3 röle seç, mikro-tanımlayıcılarını getir (özetleri UZLAŞIDAKİYLE doğrula), 3 atlamalı devre kur ve
 /// son atlamadan bir mikro-tanımlayıcı çek. Özet metin döndürür.
+// ---------------------------------------------------------------- giriş rölesi (guard) kalıcılığı
+
+/// Oturum boyunca kullanılan giriş röleleri: (RSA kimliği, art arda hata sayısı). Tor'da giriş rölesi aylarca sabit
+/// tutulur ki bir saldırgan çok sayıda giriş rölesinden trafiği gözleme şansı bulmasın; her devre için YENİ giriş
+/// seçmek bu korumayı kaldırır. Bu işletim sisteminde disk yok: kalıcılık yalnızca OTURUM boyunca (RAM'de) sürer;
+/// yeniden başlatınca giriş rölesi değişir. (Açılışlar arası kalıcılık için yazılabilir depolama gerekir.)
+static GUARDLAR: Mutex<Vec<([u8; 20], u8)>> = Mutex::new(Vec::new());
+static SON_DENENEN: Mutex<Option<[u8; 20]>> = Mutex::new(None);
+const GUARD_SAYISI: usize = 3;
+
+fn giris_belirle(o: &Onyukleme, son: usize) -> Option<usize> {
+    let mut g = GUARDLAR.lock();
+    for (rsa, _) in g.iter() {
+        if let Some(i) = o.uzlasi.dizin_bul(rsa) {
+            if o.uzlasi.giris_uygun(i, son) {
+                return Some(i);
+            }
+        }
+    }
+    let i = o.uzlasi.giris_ornekle(son)?;
+    if g.len() < GUARD_SAYISI {
+        g.push((o.uzlasi.roleler[i].rsa, 0));
+    }
+    Some(i)
+}
+
+fn giris_sonucu(rsa: &[u8; 20], basarili: bool) {
+    let mut g = GUARDLAR.lock();
+    if let Some(p) = g.iter().position(|(r, _)| r == rsa) {
+        if basarili {
+            g[p].1 = 0;
+        } else {
+            g[p].1 += 1;
+            if g[p].1 >= 2 {
+                g.remove(p); // art arda 2 hata: giriş rölesi listeden çıkarılır
+            }
+        }
+    }
+}
+
+/// Zaman aşımı (düşürülen devre kurma) giriş aşamasında olduysa girişi suçla.
+pub fn giris_zaman_asimi() {
+    let son = SON_DENENEN.lock().take();
+    if let Some(r) = son {
+        giris_sonucu(&r, false);
+    }
+}
+
+/// Geçerli oturumun giriş röleleri (RSA kimlikleri).
+pub fn giris_listesi() -> Vec<[u8; 20]> {
+    GUARDLAR.lock().iter().map(|(r, _)| *r).collect()
+}
+
 /// İstenen özetlerdeki mikro-tanımlayıcıları indirir. YALNIZCA istenen (imzalı uzlaşıdaki) özetle SHA-256'sı
 /// eşleşenler döndürülür; eşleşmeyenler sessizce atılır.
 pub async fn mikro_getir(ozetler: &[[u8; 32]]) -> Result<Vec<([u8; 32], String)>, String> {
@@ -141,7 +195,7 @@ pub async fn yol_devresi(o: &Onyukleme, son_bayrak: u16, port: Option<u16>) -> R
             })
             .collect();
         let son = o.uzlasi.agirlikli_ornekle(&izinli, 1).first().copied().ok_or_else(|| String::from("bu porta izin veren çıkış bulunamadı"))?;
-        o.uzlasi.yol_tamamla(son).ok_or_else(|| String::from("uygun yol seçilemedi"))?
+        o.uzlasi.yol_tamamla(son, giris_belirle(o, son)).ok_or_else(|| String::from("uygun yol seçilemedi"))?
     } else {
         o.uzlasi.yol_sec(son_bayrak, None).ok_or_else(|| String::from("uygun yol seçilemedi"))?
     };
@@ -164,10 +218,26 @@ pub async fn yol_devresi(o: &Onyukleme, son_bayrak: u16, port: Option<u16>) -> R
     );
     // devre: giriş rölesi, İMZASI DOĞRULANMIŞ uzlaşıdan seçildi; çıkış filtresine kaydedilir
     crate::cikis::izin_ver(roleler[0].ip, roleler[0].orport);
-    let akis = tcpip::baglan(roleler[0].ip, roleler[0].orport).await.map_err(|e| format!("TCP: {:?}", e))?;
-    let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
-    let b = tor::baglan(t, roleler[0].ip, Some(&roleler[0].rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;
-    let mut d = Devre::olustur(b, &roleler[0].rsa, &anahtarlar[0].0).await.map_err(|e| format!("1. atlama: {:?}", e))?;
+    let giris_rsa = roleler[0].rsa;
+    *SON_DENENEN.lock() = Some(giris_rsa); // giriş aşamasında zaman aşımı olursa suç girişe yüklenir
+    let giris_sonuc: Result<Devre, String> = async {
+        let akis = tcpip::baglan(roleler[0].ip, roleler[0].orport).await.map_err(|e| format!("TCP: {:?}", e))?;
+        let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
+        let b = tor::baglan(t, roleler[0].ip, Some(&roleler[0].rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;
+        Devre::olustur(b, &roleler[0].rsa, &anahtarlar[0].0).await.map_err(|e| format!("1. atlama: {:?}", e))
+    }
+    .await;
+    *SON_DENENEN.lock() = None;
+    let mut d = match giris_sonuc {
+        Ok(d) => {
+            giris_sonucu(&giris_rsa, true);
+            d
+        }
+        Err(e) => {
+            giris_sonucu(&giris_rsa, false);
+            return Err(e);
+        }
+    };
     for n in 1..3 {
         d.uzat(roleler[n].ip, roleler[n].orport, &roleler[n].rsa, &anahtarlar[n].1, &anahtarlar[n].0)
             .await

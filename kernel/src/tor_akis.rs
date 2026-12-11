@@ -32,7 +32,10 @@ pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi
                     break;
                 }
             }
-            None => son_hata = String::from("zaman aşımı (yanıt vermeyen röle)"),
+            None => {
+                crate::tor_dizin::giris_zaman_asimi();
+                son_hata = String::from("zaman aşımı (yanıt vermeyen röle)");
+            }
         }
         crate::yazdirln!("\x03[tor] deneme {} başarısız: {}; yeni yol deneniyor...\x02", deneme, son_hata);
     }

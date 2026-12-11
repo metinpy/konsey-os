@@ -45,6 +45,7 @@ mod cikis;
 mod ekran;
 mod gdt;
 mod gorev;
+mod guc;
 mod html;
 mod kabuk;
 mod kat;
@@ -158,6 +159,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
             .into_option()
             .expect("önyükleyici fiziksel bellek eşlemesini vermedi"),
     );
+    guc::baslat(ofset.as_u64(), bilgi.rsdp_addr.into_option());
     {
         // Hangi 4. düzey (L4) girdileri dolu? Kullanıcı adres aralığı seçmek için gösterilir.
         use x86_64::registers::control::Cr3;

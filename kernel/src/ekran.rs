@@ -107,6 +107,30 @@ impl Ekran {
 
     // ---------------------------------------------------------------- bilgi / ayarlar
 
+    /// Kapanış: metin ızgarası, çizim önbelleği ve geçmiş satırları silinir; ekran karartılır.
+    pub fn gizli_sil(&mut self) {
+        for h in self.hucre.iter_mut() {
+            unsafe { core::ptr::write_volatile(h, b' ' as u32) };
+        }
+        for h in self.ekranda.iter_mut() {
+            unsafe { core::ptr::write_volatile(h, b' ' as u32) };
+        }
+        for satir in self.gecmis.iter_mut() {
+            for h in satir.iter_mut() {
+                unsafe { core::ptr::write_volatile(h, 0) };
+            }
+        }
+        self.gecmis.clear();
+        self.kaydirma = 0;
+        self.cx = 0;
+        self.cy = 0;
+        self.imlec_acik = false;
+        self.dolu = false;
+        for b in self.tampon.iter_mut() {
+            unsafe { core::ptr::write_volatile(b, 0) };
+        }
+    }
+
     pub fn sabit_kip(&mut self) {
         self.sabit = true;
     }

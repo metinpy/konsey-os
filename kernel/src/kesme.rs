@@ -172,3 +172,15 @@ pub fn tus_oku() -> Option<Tus> {
         Some(c)
     })
 }
+
+/// Kapanış: tuş tamponunu siler (yazılan komutlar/adresler).
+pub fn tus_tamponunu_sil() {
+    interrupts::without_interrupts(|| {
+        let mut t = TUS_TAMPONU.lock();
+        for x in t.veri.iter_mut() {
+            *x = Tus::Esc;
+        }
+        t.bas = 0;
+        t.son = 0;
+    });
+}

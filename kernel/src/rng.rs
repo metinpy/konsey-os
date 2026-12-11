@@ -346,3 +346,12 @@ pub fn istatistik_sinamasi() -> bool {
 pub fn kaynaklar() -> Option<Kaynaklar> {
     DURUM.lock().as_ref().map(|d| d.kaynaklar)
 }
+
+/// Kapanış: DRBG durumunu (anahtar) sıfırlar. Bundan sonra `doldur` KULLANILMAMALIDIR.
+pub fn gizli_sil() {
+    let mut g = DURUM.lock();
+    let p = &mut *g as *mut Option<Durum> as *mut u8;
+    for i in 0..core::mem::size_of::<Option<Durum>>() {
+        unsafe { core::ptr::write_volatile(p.add(i), 0) };
+    }
+}

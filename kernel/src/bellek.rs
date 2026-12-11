@@ -34,6 +34,15 @@ unsafe impl GlobalAlloc for SifirlayanAyirici {
 #[global_allocator]
 static AYIRICI: SifirlayanAyirici = SifirlayanAyirici(LockedHeap::empty());
 
+/// Kapanış: TÜM çekirdek yığınını (anahtarlar, uzlaşı, sayfa metinleri...) sıfırlar. Bundan sonra yığın KULLANILAMAZ
+/// (ayırıcının kendi bağlı listesi de silinir): çağıran, bundan sonra ayırma/serbest bırakma yapmamalıdır.
+pub fn yigin_sil() {
+    let bas = YIGIN_BASI as *mut u64;
+    for i in 0..(YIGIN_BOYUTU / 8) {
+        unsafe { core::ptr::write_volatile(bas.add(i), 0) };
+    }
+}
+
 /// (kullanılan, serbest) bayt: çekirdek yığını.
 pub fn yigin_kullanim() -> (usize, usize) {
     let h = AYIRICI.0.lock();
