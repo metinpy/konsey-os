@@ -49,7 +49,7 @@ impl From<RustlsHata> for Hata {
 #[derive(Debug)]
 struct SabitZaman;
 
-const SABIT_UNIX_ZAMAN_SN: u64 = 1_796_947_200; // 2026-12-11 00:00:00 UTC
+pub const SABIT_UNIX_ZAMAN_SN: u64 = 1_796_947_200; // 2026-12-11 00:00:00 UTC
 
 impl TimeProvider for SabitZaman {
     fn current_time(&self) -> Option<UnixTime> {

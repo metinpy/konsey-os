@@ -17,7 +17,9 @@ for satir in veri.splitlines():
     if satir.startswith("r "):
         p = satir.split()
         # r ad kimlik tarih saat ip orport dirport
-        son = {"ad": p[1], "ip": p[5], "orport": int(p[6])}
+        import base64
+        kimlik = base64.b64decode(p[2] + "=" * (-len(p[2]) % 4)).hex()
+        son = {"ad": p[1], "ip": p[5], "orport": int(p[6]), "kimlik": kimlik}
     elif satir.startswith("s ") and son:
         bayraklar = set(satir.split()[1:])
         son["b"] = bayraklar
@@ -28,4 +30,4 @@ for satir in veri.splitlines():
 sec = [r for r in roleler if r["orport"] == 443][:5] or roleler[:5]
 print(f"toplam uygun röle: {len(roleler)}")
 for r in sec:
-    print(f"{r['ip']}:{r['orport']}  {r['ad']}  {' '.join(sorted(r['b'] & {'Guard', 'V2Dir', 'HSDir'}))}")
+    print(f"{r['ip']}:{r['orport']} {r['kimlik']} {r['ad']}")

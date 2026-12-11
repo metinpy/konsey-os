@@ -681,6 +681,7 @@ dependencies = [
  "pic8259",
  "rand_chacha",
  "rand_core",
+ "rsa",
  "rustls",
  "rustls-pki-types",
  "rustls-rustcrypto",

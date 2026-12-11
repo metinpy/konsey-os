@@ -52,6 +52,8 @@ mod rng;
 mod seri;
 mod tcpip;
 mod tls;
+mod tor;
+mod tor_sertifika;
 
 pub fn _yazdir(args: fmt::Arguments) {
     let _ = seri::Seri.write_fmt(args);
@@ -299,21 +301,86 @@ async fn ag_sinamasi() {
 
 /// GELİŞTİRME SINAMASI (T1): gerçek Tor rölelerine TLS el sıkışması. Bu adresler yerel Tor önbelleğinden
 /// (role_sec.py) alınmış, DOĞRULANMAMIŞ sınama röleleridir. Güvenilir röle listesi DEĞİLDİR (bkz. T4).
-const SINAMA_ROLELERI: [([u8; 4], u16); 5] = [
-    ([96, 9, 98, 148], 443),
-    ([64, 65, 62, 145], 443),
-    ([31, 207, 35, 64], 443),
-    ([185, 103, 110, 237], 443),
-    ([192, 42, 116, 65], 443),
+/// (IP, port, beklenen RSA kimlik parmak izi hex) — parmak izleri de aynı yerel önbellekten.
+const SINAMA_ROLELERI: [([u8; 4], u16, &str); 5] = [
+    ([96, 9, 98, 148], 443, "0024fbf8aa8ece3bac3e0c4383955c4bdd2b9866"),
+    ([64, 65, 62, 145], 443, "0040e1791755d340ba8109f4c1849666582cf56c"),
+    ([31, 207, 35, 64], 443, "0044397fcd618da67a4ef686c00593aa3445f3c6"),
+    ([185, 103, 110, 237], 443, "0053506547b7501a0b8c330ae4adc2ec9a3af94f"),
+    ([192, 42, 116, 65], 443, "0055db090820d7c08999ec1598fd6ea6365861ad"),
 ];
 
-/// Görev D: bir Tor rölesiyle TLS el sıkışması yapar (ilk başarılıda durur).
+fn parmak_izi(hex: &str) -> [u8; 20] {
+    tor::hex_coz(hex).and_then(|v| <[u8; 20]>::try_from(v).ok()).expect("sınama parmak izi bozuk")
+}
+
+/// Gerçek rölenin CERTS verisini bilerek bozar; her bozulma REDDEDİLMELİ. Dönüş: (reddedilen, toplam).
+fn certs_olumsuz_sinama(certs_yuku: &[u8], tls_sert: &[u8], beklenen: &[u8; 20]) -> (usize, usize) {
+    use crate::tor_sertifika::{certs_ayristir, kimlik_dogrula};
+    let simdi = (tls::SABIT_UNIX_ZAMAN_SN / 3600) as u32;
+    let mut reddedilen = 0;
+    let mut toplam = 0;
+    let temel = certs_ayristir(certs_yuku).expect("kendi CERTS verisi ayrıştırılamadı");
+    // 0) bozulmamış hâli kabul edilmeli (aksi halde diğer testler anlamsız)
+    assert!(kimlik_dogrula(&temel, tls_sert, simdi, Some(beklenen)).is_ok(), "bozulmamış CERTS reddedildi");
+    // 1) her sertifika türünün ortasındaki bir baytı ve son baytını çevir
+    for i in 0..temel.len() {
+        // Yalnızca kimlik zincirinde KULLANILAN türler (2, 4, 5, 7). Tür 1 (eski RSA bağlantı sertifikası)
+        // bu istemcide hiç kullanılmaz; bozulması kimlik kanıtını etkilemez.
+        if !matches!(temel[i].0, 2 | 4 | 5 | 7) {
+            continue;
+        }
+        for yer in [0usize, 1] {
+            let mut kopya = temel.clone();
+            let uz = kopya[i].1.len();
+            let konum = if yer == 0 { uz / 2 } else { uz - 1 };
+            kopya[i].1[konum] ^= 0x01;
+            toplam += 1;
+            if kimlik_dogrula(&kopya, tls_sert, simdi, Some(beklenen)).is_err() {
+                reddedilen += 1;
+            } else {
+                yazdirln!("[görev D]   UYARI: tür {} sertifikasında {}. bayt bozuldu, yine de kabul edildi", kopya[i].0, konum);
+            }
+        }
+    }
+    // 2) başka bir TLS sertifikası (saldırgan kendi TLS anahtarıyla bağlanıyor)
+    let mut baska = tls_sert.to_vec();
+    let son = baska.len() - 1;
+    baska[son] ^= 0x01;
+    toplam += 1;
+    if kimlik_dogrula(&temel, &baska, simdi, Some(beklenen)).is_err() {
+        reddedilen += 1;
+    }
+    // 3) yanlış beklenen kimlik
+    let mut yanlis = *beklenen;
+    yanlis[0] ^= 0x01;
+    toplam += 1;
+    if matches!(kimlik_dogrula(&temel, tls_sert, simdi, Some(&yanlis)), Err(tor_sertifika::Hata::KimlikUyusmuyor)) {
+        reddedilen += 1;
+    }
+    // 4) süresi dolmuş sayılan zaman (çok ileri bir tarih)
+    toplam += 1;
+    if kimlik_dogrula(&temel, tls_sert, u32::MAX / 2, Some(beklenen)).is_err() {
+        reddedilen += 1;
+    }
+    // 5) eksik sertifika (tür 7 çıkarıldı)
+    let mut eksik = temel.clone();
+    eksik.retain(|(t, _)| *t != 7);
+    toplam += 1;
+    if kimlik_dogrula(&eksik, tls_sert, simdi, Some(beklenen)).is_err() {
+        reddedilen += 1;
+    }
+    (reddedilen, toplam)
+}
+
+/// Görev D (T2 sınaması): bir Tor rölesiyle TLS + Tor bağlantı el sıkışması; röle kimliği doğrulanır.
 async fn tls_sinamasi() {
     if tcpip::adres_bekle(20_000).await.is_err() {
         return;
     }
-    for (ip, port) in SINAMA_ROLELERI {
-        yazdirln!("[görev D] röle {}.{}.{}.{}:{} için TLS deneniyor...", ip[0], ip[1], ip[2], ip[3], port);
+    for (ip, port, kimlik_hex) in SINAMA_ROLELERI {
+        let beklenen = parmak_izi(kimlik_hex);
+        yazdirln!("[görev D] röle {}.{}.{}.{}:{} için TLS+Tor deneniyor...", ip[0], ip[1], ip[2], ip[3], port);
         let akis = match tcpip::baglan(ip, port).await {
             Ok(a) => a,
             Err(e) => {
@@ -321,21 +388,49 @@ async fn tls_sinamasi() {
                 continue;
             }
         };
-        match tls::baglan(akis).await {
-            Ok(t) => {
-                let sertifika = tls::son_sertifika().map(|s| s.len()).unwrap_or(0);
+        let t = match tls::baglan(akis).await {
+            Ok(t) => t,
+            Err(e) => {
+                yazdirln!("[görev D]   TLS hatası: {:?}", e);
+                continue;
+            }
+        };
+        let tls_sert = tls::son_sertifika().unwrap_or_default();
+        yazdirln!("[görev D] TLS tamam: {} ; uç sertifika {} bayt", tls::son_surum(), tls_sert.len());
+        match tor::baglan(t, ip, Some(&beklenen)).await {
+            Ok(b) => {
                 yazdirln!(
-                    "[görev D] TLS el sıkışması TAMAM: {} ; röle uç sertifikası {} bayt; imza doğrulandı",
-                    tls::son_surum(),
-                    sertifika
+                    "[görev D] TOR BAĞLANTISI TAMAM: sürüm {} ; RSA kimlik {} ; Ed25519 kimlik {}",
+                    b.surum,
+                    tor::hex(&b.kimlik.rsa_parmak_izi),
+                    tor::hex(&b.kimlik.ed25519_kimlik)
                 );
-                t.kapat().await;
+                if let Some(a) = b.gorulen_adresimiz {
+                    yazdirln!("[görev D]   röle bizi şu adreste görüyor: {}.{}.{}.{}", a[0], a[1], a[2], a[3]);
+                }
+                let (red, toplam) = certs_olumsuz_sinama(&b.certs_yuku, &tls_sert, &beklenen);
+                yazdirln!("[görev D] OLUMSUZ SINAMA: {}/{} bozulma reddedildi", red, toplam);
+                if red != toplam {
+                    yazdirln!("[görev D] BAŞARISIZ: bozuk kimlik kanıtı kabul edildi!");
+                }
+                b.kapat().await;
+                // yanlış beklenen kimlikle aynı röleye bağlanmak REDDEDİLMELİ
+                if let Ok(akis2) = tcpip::baglan(ip, port).await {
+                    if let Ok(t2) = tls::baglan(akis2).await {
+                        let mut yanlis = beklenen;
+                        yanlis[19] ^= 0x80;
+                        match tor::baglan(t2, ip, Some(&yanlis)).await {
+                            Err(e) => yazdirln!("[görev D] yanlış kimlikle bağlantı REDDEDİLDİ (beklenen): {:?}", e),
+                            Ok(_) => yazdirln!("[görev D] BAŞARISIZ: yanlış kimlikle bağlantı kabul edildi!"),
+                        }
+                    }
+                }
                 return;
             }
-            Err(e) => yazdirln!("[görev D]   TLS hatası: {:?}", e),
+            Err(e) => yazdirln!("[görev D]   Tor el sıkışması başarısız: {:?}", e),
         }
     }
-    yazdirln!("[görev D] HİÇBİR röleyle TLS el sıkışması tamamlanamadı");
+    yazdirln!("[görev D] HİÇBİR röleyle Tor bağlantısı kurulamadı");
 }
 
 /// Bir bloğu 0xAA ile doldurup serbest bırakır, sonra aynı adresi okur: ayırıcının bağlı-liste
