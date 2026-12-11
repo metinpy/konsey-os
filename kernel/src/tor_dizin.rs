@@ -92,23 +92,59 @@ pub fn mikro_parcala(metin: &str) -> Vec<([u8; 32], &str)> {
 
 /// Uzlaşıdan 3 röle seç, mikro-tanımlayıcılarını getir (özetleri UZLAŞIDAKİYLE doğrula), 3 atlamalı devre kur ve
 /// son atlamadan bir mikro-tanımlayıcı çek. Özet metin döndürür.
-pub async fn yol_ve_devre(o: &Onyukleme) -> Result<String, String> {
-    let yol = o.uzlasi.yol_sec(uz::R_V2DIR).ok_or_else(|| String::from("uygun yol seçilemedi"))?;
-    let roleler: Vec<&uz::Role> = yol.iter().map(|&i| &o.uzlasi.roleler[i]).collect();
-    let istek_yolu = format!(
-        "/tor/micro/d/{}-{}-{}",
-        tor_devre::base64_dolgusuz(&roleler[0].mikro),
-        tor_devre::base64_dolgusuz(&roleler[1].mikro),
-        tor_devre::base64_dolgusuz(&roleler[2].mikro)
-    );
-    let (govde, _) = yedekten_getir(&istek_yolu, 64 * 1024).await?;
+/// İstenen özetlerdeki mikro-tanımlayıcıları indirir. YALNIZCA istenen (imzalı uzlaşıdaki) özetle SHA-256'sı
+/// eşleşenler döndürülür; eşleşmeyenler sessizce atılır.
+pub async fn mikro_getir(ozetler: &[[u8; 32]]) -> Result<Vec<([u8; 32], String)>, String> {
+    let mut yol = String::from("/tor/micro/d/");
+    for (i, d) in ozetler.iter().enumerate() {
+        if i > 0 {
+            yol.push('-');
+        }
+        yol.push_str(&tor_devre::base64_dolgusuz(d));
+    }
+    let (govde, _) = yedekten_getir(&yol, 512 * 1024).await?;
     let metin = String::from_utf8(govde).map_err(|_| String::from("mikro-tanımlayıcılar UTF-8 değil"))?;
-    let parcalar = mikro_parcala(&metin);
+    Ok(mikro_parcala(&metin)
+        .into_iter()
+        .filter(|(d, _)| ozetler.contains(d))
+        .map(|(d, p)| (d, String::from(p)))
+        .collect())
+}
+
+/// 3 atlamalı devre kurar. `port` verilirse son röle, o porta izin veren bir ÇIKIŞ olur (politika, özetleri
+/// uzlaşıyla doğrulanmış mikro-tanımlayıcılardan okunur); verilmezse `son_bayrak` taşıyan bir röle seçilir.
+pub async fn yol_devresi(o: &Onyukleme, son_bayrak: u16, port: Option<u16>) -> Result<(Devre, [uz::Role; 3]), String> {
+    let mut bilinen: Vec<([u8; 32], String)> = Vec::new();
+    let yol = if let Some(p) = port {
+        let adaylar = o.uzlasi.cikis_adaylari();
+        let ornek = o.uzlasi.agirlikli_ornekle(&adaylar, 40);
+        let ozetler: Vec<[u8; 32]> = ornek.iter().map(|&i| o.uzlasi.roleler[i].mikro).collect();
+        bilinen = mikro_getir(&ozetler).await?;
+        let izinli: Vec<usize> = ornek
+            .into_iter()
+            .filter(|&i| {
+                bilinen
+                    .iter()
+                    .find(|(d, _)| *d == o.uzlasi.roleler[i].mikro)
+                    .and_then(|(_, m)| uz::mikro_politika(m))
+                    .map_or(false, |(kabul, aralik)| aralik.iter().any(|&(a, b)| a <= p && p <= b) == kabul)
+            })
+            .collect();
+        let son = o.uzlasi.agirlikli_ornekle(&izinli, 1).first().copied().ok_or_else(|| String::from("bu porta izin veren çıkış bulunamadı"))?;
+        o.uzlasi.yol_tamamla(son).ok_or_else(|| String::from("uygun yol seçilemedi"))?
+    } else {
+        o.uzlasi.yol_sec(son_bayrak, None).ok_or_else(|| String::from("uygun yol seçilemedi"))?
+    };
+    let roleler: Vec<&uz::Role> = yol.iter().map(|&i| &o.uzlasi.roleler[i]).collect();
+    let eksik: Vec<[u8; 32]> = roleler.iter().map(|r| r.mikro).filter(|d| !bilinen.iter().any(|(b, _)| b == d)).collect();
+    if !eksik.is_empty() {
+        bilinen.extend(mikro_getir(&eksik).await?);
+    }
     let mut anahtarlar = Vec::new();
     for r in &roleler {
-        // özet, uzlaşıdaki (imzalı) özetle birebir eşleşmeli
-        let p = parcalar.iter().find(|(d, _)| *d == r.mikro).ok_or_else(|| String::from("mikro-tanımlayıcı özeti uzlaşıdakiyle eşleşmiyor"))?;
-        anahtarlar.push(uz::mikro_ayristir(p.1).ok_or_else(|| String::from("mikro-tanımlayıcı ayrıştırılamadı"))?);
+        // özet, uzlaşıdaki (imzalı) özetle birebir eşleşmeli (mikro_getir yalnız eşleşenleri döndürür)
+        let p = bilinen.iter().find(|(d, _)| *d == r.mikro).ok_or_else(|| String::from("mikro-tanımlayıcı özeti uzlaşıdakiyle eşleşmiyor"))?;
+        anahtarlar.push(uz::mikro_ayristir(&p.1).ok_or_else(|| String::from("mikro-tanımlayıcı ayrıştırılamadı"))?);
     }
     crate::yazdirln!(
         "[açılış] seçilen yol: giriş {}.{}.{}.{} -> orta {}.{}.{}.{} -> son {}.{}.{}.{} (mikro-tanımlayıcı özetleri doğrulandı)",
@@ -126,6 +162,12 @@ pub async fn yol_ve_devre(o: &Onyukleme) -> Result<String, String> {
             .await
             .map_err(|e| format!("{}. atlama: {:?}", n + 1, e))?;
     }
+    Ok((d, [roleler[0].clone(), roleler[1].clone(), roleler[2].clone()]))
+}
+
+pub async fn yol_ve_devre(o: &Onyukleme) -> Result<String, String> {
+    let (mut d, yol_roleleri) = yol_devresi(o, uz::R_V2DIR, None).await?;
+    let roleler: Vec<&uz::Role> = yol_roleleri.iter().collect();
     // son atlamadan, son rölenin kendi mikro-tanımlayıcısını iste ve özetini doğrula
     let istek = format!(
         "GET /tor/micro/d/{} HTTP/1.0\r\nAccept-Encoding: identity\r\n\r\n",

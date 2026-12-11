@@ -215,6 +215,39 @@ pub struct Role {
     pub bayraklar: u16,
     pub bant: u32,
     pub mikro: [u8; 32],
+    /// Yalnızca Exit bayraklı röleler için: ("p" satırı) kabul mü (true) ret listesi mi (false) + port aralıkları
+    pub politika: Option<(bool, Vec<(u16, u16)>)>,
+}
+
+impl Role {
+    /// Çıkış politikası bu porta izin veriyor mu? (Özet "p" satırı; adres bazlı kurallar özette yoktur.)
+    pub fn port_izinli(&self, port: u16) -> bool {
+        match &self.politika {
+            Some((kabul, aralik)) => aralik.iter().any(|&(a, b)| a <= port && port <= b) == *kabul,
+            None => false,
+        }
+    }
+}
+
+fn politika_coz(s: &str) -> Option<(bool, Vec<(u16, u16)>)> {
+    let (tur, liste) = s.split_once(' ')?;
+    let kabul = match tur {
+        "accept" => true,
+        "reject" => false,
+        _ => return None,
+    };
+    let mut v = Vec::new();
+    for p in liste.split(',') {
+        let (a, b) = match p.split_once('-') {
+            Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
+            None => {
+                let x = p.parse().ok()?;
+                (x, x)
+            }
+        };
+        v.push((a, b));
+    }
+    Some((kabul, v))
 }
 
 pub struct Uzlasi {
@@ -324,7 +357,7 @@ pub fn uzlasi_dogrula(metin: &str, sertifikalar: &[OtoriteSertifikasi], simdi: u
             }
             let (Some(kimlik), Some(ip), Ok(orport)) = (b64_coz(p[1]), ip_coz(p[4]), p[5].parse::<u16>()) else { continue };
             let Ok(kimlik) = <[u8; 20]>::try_from(kimlik) else { continue };
-            suanki = Some(Role { rsa: kimlik, ip, orport, bayraklar: 0, bant: 0, mikro: [0; 32] });
+            suanki = Some(Role { rsa: kimlik, ip, orport, bayraklar: 0, bant: 0, mikro: [0; 32], politika: None });
         } else if let (Some(r), Some(m)) = (suanki.as_mut(), satir.strip_prefix("m ")) {
             if let Some(d) = b64_coz(m).and_then(|v| <[u8; 32]>::try_from(v).ok()) {
                 r.mikro = d;
@@ -342,6 +375,10 @@ pub fn uzlasi_dogrula(metin: &str, sertifikalar: &[OtoriteSertifikasi], simdi: u
                     "V2Dir" => R_V2DIR,
                     _ => 0,
                 };
+            }
+        } else if let (Some(r), Some(p)) = (suanki.as_mut(), satir.strip_prefix("p ")) {
+            if r.bayraklar & R_EXIT != 0 {
+                r.politika = politika_coz(p);
             }
         } else if let (Some(r), Some(w)) = (suanki.as_mut(), satir.strip_prefix("w ")) {
             if let Some(b) = w.split_ascii_whitespace().find_map(|x| x.strip_prefix("Bandwidth=")) {
@@ -385,7 +422,7 @@ fn agirlikli_sec(roleler: &[Role], adaylar: &[usize]) -> Option<usize> {
 
 impl Uzlasi {
     /// (giriş, orta, son) röle dizinleri. Son röle `son_bayrak` taşır (dizin sınaması için V2Dir).
-    pub fn yol_sec(&self, son_bayrak: u16) -> Option<[usize; 3]> {
+    pub fn yol_sec(&self, son_bayrak: u16, port: Option<u16>) -> Option<[usize; 3]> {
         let temel = R_RUNNING | R_VALID | R_FAST | R_STABLE;
         let uygun = |i: &usize, gerekli: u16| {
             let r = &self.roleler[*i];
@@ -395,13 +432,57 @@ impl Uzlasi {
         let giris_adaylari: Vec<usize> = tum.iter().copied().filter(|i| uygun(i, temel | R_GUARD)).collect();
         let giris = agirlikli_sec(&self.roleler, &giris_adaylari)?;
         let ayri = |a: usize, b: usize| self.roleler[a].rsa != self.roleler[b].rsa && self.roleler[a].ip[..2] != self.roleler[b].ip[..2];
-        let son_adaylari: Vec<usize> = tum.iter().copied().filter(|i| uygun(i, temel | son_bayrak) && ayri(*i, giris)).collect();
+        let son_adaylari: Vec<usize> = tum.iter().copied().filter(|i| {
+            uygun(i, temel | son_bayrak) && ayri(*i, giris) && port.map_or(true, |p| self.roleler[*i].port_izinli(p))
+        }).collect();
         let son = agirlikli_sec(&self.roleler, &son_adaylari)?;
         let orta_adaylari: Vec<usize> =
             tum.iter().copied().filter(|i| uygun(i, R_RUNNING | R_VALID | R_FAST) && ayri(*i, giris) && ayri(*i, son)).collect();
         let orta = agirlikli_sec(&self.roleler, &orta_adaylari)?;
         Some([giris, orta, son])
     }
+}
+
+impl Uzlasi {
+    /// Çıkış adayları: Exit bayraklı, çalışan, hızlı, kararlı, BadExit olmayan röleler.
+    pub fn cikis_adaylari(&self) -> Vec<usize> {
+        let gerekli = R_RUNNING | R_VALID | R_FAST | R_STABLE | R_EXIT;
+        (0..self.roleler.len()).filter(|&i| self.roleler[i].bayraklar & (gerekli | R_BADEXIT) == gerekli).collect()
+    }
+
+    /// Bant genişliğiyle orantılı, yinelemesiz örnekleme.
+    pub fn agirlikli_ornekle(&self, adaylar: &[usize], n: usize) -> Vec<usize> {
+        let mut kalan: Vec<usize> = adaylar.to_vec();
+        let mut secilen = Vec::new();
+        while secilen.len() < n && !kalan.is_empty() {
+            let Some(i) = agirlikli_sec(&self.roleler, &kalan) else { break };
+            secilen.push(i);
+            kalan.retain(|&x| x != i);
+        }
+        secilen
+    }
+
+    /// Verilen son röleye göre giriş ve orta röleyi seçer (ayrı röle, ayrı /16).
+    pub fn yol_tamamla(&self, son: usize) -> Option<[usize; 3]> {
+        let temel = R_RUNNING | R_VALID | R_FAST | R_STABLE;
+        let uygun = |i: &usize, gerekli: u16| {
+            let r = &self.roleler[*i];
+            r.bayraklar & (gerekli | R_BADEXIT) == gerekli && r.orport != 0
+        };
+        let ayri = |a: usize, b: usize| self.roleler[a].rsa != self.roleler[b].rsa && self.roleler[a].ip[..2] != self.roleler[b].ip[..2];
+        let tum: Vec<usize> = (0..self.roleler.len()).collect();
+        let giris_adaylari: Vec<usize> = tum.iter().copied().filter(|i| uygun(i, temel | R_GUARD) && ayri(*i, son)).collect();
+        let giris = agirlikli_sec(&self.roleler, &giris_adaylari)?;
+        let orta_adaylari: Vec<usize> =
+            tum.iter().copied().filter(|i| uygun(i, R_RUNNING | R_VALID | R_FAST) && ayri(*i, giris) && ayri(*i, son)).collect();
+        let orta = agirlikli_sec(&self.roleler, &orta_adaylari)?;
+        Some([giris, orta, son])
+    }
+}
+
+/// Mikro-tanımlayıcıdaki "p accept/reject ..." çıkış politikası özeti.
+pub fn mikro_politika(metin: &str) -> Option<(bool, Vec<(u16, u16)>)> {
+    satir_degeri(metin, "p ").and_then(politika_coz)
 }
 
 /// Mikro-tanımlayıcıdan (ntor anahtarı, Ed25519 kimliği).

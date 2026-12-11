@@ -55,6 +55,7 @@ mod tls;
 mod tor;
 mod tor_sertifika;
 mod tor_devre;
+mod tor_akis;
 mod tor_dizin;
 mod tor_guven;
 mod tor_uzlasi;
@@ -245,7 +246,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     gorev::baslat(klavye_gorevi());
     if ag_acik {
         gorev::baslat(ag_sinamasi());
-        gorev::baslat(t4_sinamasi());
+        gorev::baslat(t5_sinamasi());
     }
     gorev::calistir()
 }
@@ -596,6 +597,63 @@ async fn t4_sinamasi() {
         Err(e) => yazdirln!("[görev D] yol/devre başarısız: {}", e),
     }
     yazdirln!("[görev D] T4 sınaması bitti");
+}
+
+/// Görev D (T5 sınaması): doğrulanmış uzlaşıyla Tor üzerinden gerçek bir hedefe bağlan; olumsuz durumları dene.
+async fn t5_sinamasi() {
+    if tcpip::adres_bekle(20_000).await.is_err() {
+        return;
+    }
+    let o = match tor_dizin::onyukle().await {
+        Ok(o) => o,
+        Err(e) => {
+            yazdirln!("[görev D] AÇILIŞ BAŞARISIZ: {}", e);
+            return;
+        }
+    };
+    // 1) Tor üzerinden gerçek istek: check.torproject.org kendi görüş açısına göre IsTor söyler
+    match tor_akis::tor_baglan(&o, "icanhazip.com", 80).await {
+        Ok(mut a) => {
+            let c = a.cikis_ip;
+            yazdirln!("[görev D] AKIŞ AÇILDI (çıkış rölesi {}.{}.{}.{})", c[0], c[1], c[2], c[3]);
+            let istek = "GET / HTTP/1.0\r\nHost: icanhazip.com\r\nConnection: close\r\n\r\n";
+            if let Err(e) = a.yaz_hepsi(istek.as_bytes()).await {
+                yazdirln!("[görev D] yazma hatası: {}", e);
+            }
+            let mut tum = alloc::vec::Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                match a.oku(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => tum.extend_from_slice(&buf[..n]),
+                    Err(e) => {
+                        yazdirln!("[görev D] okuma hatası: {}", e);
+                        break;
+                    }
+                }
+                if tum.len() > 64 * 1024 {
+                    break;
+                }
+            }
+            let metin = core::str::from_utf8(&tum).unwrap_or("?");
+            let ilk = metin.lines().next().unwrap_or("");
+            let govde = metin.split("\r\n\r\n").nth(1).unwrap_or("");
+            yazdirln!("[görev D] YANIT: {} | gövde: {}", ilk, govde.trim());
+            a.kapat().await;
+        }
+        Err(e) => yazdirln!("[görev D] tor_baglan başarısız: {}", e),
+    }
+    // 2) olumsuz: çıkış özel adrese bağlanmayı reddetmeli; çözülemeyen ad hata dönmeli
+    for (host, port) in [("127.0.0.1", 80u16), ("yok-boyle-bir-ad.invalid", 80)] {
+        match tor_akis::tor_baglan(&o, host, port).await {
+            Ok(a) => {
+                yazdirln!("[görev D] BAŞARISIZ: {}:{} için akış açıldı!", host, port);
+                a.kapat().await;
+            }
+            Err(e) => yazdirln!("[görev D] {}:{} REDDEDİLDİ (beklenen): {}", host, port, e),
+        }
+    }
+    yazdirln!("[görev D] T5 sınaması bitti");
 }
 
 /// Görev D (T2 sınaması, artık kullanılmıyor): bir Tor rölesiyle TLS + Tor bağlantı el sıkışması.

@@ -24,6 +24,7 @@ const KOMUT_CREATED_FAST: u8 = 6;
 const KOMUT_CREATE2: u8 = 10;
 const KOMUT_CREATED2: u8 = 11;
 
+const R_BEGIN: u8 = 1;
 const R_BEGIN_DIR: u8 = 13;
 const R_DATA: u8 = 2;
 const R_END: u8 = 3;
@@ -231,6 +232,12 @@ pub struct Devre {
     id: u32,
     atlamalar: Vec<Atlama>,
     alinan_veri_hucresi: u32,
+    // --- tek akışlı kullanım (T5) ---
+    akis_alinan: u32,
+    devre_gonderme: i32,
+    akis_gonderme: i32,
+    gelen: Vec<u8>,
+    akis_bitti: Option<u8>,
 }
 
 fn rastgele_devre_kimligi() -> u32 {
@@ -266,7 +273,7 @@ impl Devre {
                     let uz = u16::from_be_bytes([h.yuk[0], h.yuk[1]]) as usize;
                     let yanit = h.yuk.get(2..2 + uz).ok_or(Hata::Protokol("CREATED2 uzunluğu"))?;
                     let km = ntor_bitir(&durum, yanit)?;
-                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![Atlama::yeni(&km)], alinan_veri_hucresi: 0 });
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![Atlama::yeni(&km)], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None });
                 }
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
@@ -301,7 +308,7 @@ impl Devre {
                         return Err(Hata::Protokol("CREATED_FAST: KH doğrulanamadı"));
                     }
                     let atlama = Atlama::tohumlardan(&k[20..40], &k[40..60], k[60..76].try_into().unwrap(), k[76..92].try_into().unwrap());
-                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0 });
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None });
                 }
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
@@ -474,6 +481,111 @@ impl Devre {
                 _ => return Err(Hata::Protokol("dizin akışında beklenmeyen relay komutu")),
             }
         }
+    }
+
+    // ------------------------------------------------------------ dışarı akış (T5)
+
+    /// Son atlama (çıkış) üzerinden `adres` ("ana_bilgisayar:port") için akış açar. Ad çözümlemesini ÇIKIŞ yapar;
+    /// bizden DNS çıkmaz. Akış kimliğini döndürür.
+    pub async fn akis_ac(&mut self, adres: &str) -> Result<u16, Hata> {
+        if adres.len() > 400 || adres.bytes().any(|b| b == 0) {
+            return Err(Hata::Protokol("geçersiz hedef adresi"));
+        }
+        let son = self.atlamalar.len() - 1;
+        let mut ak = [0u8; 2];
+        rng::doldur(&mut ak);
+        let akis = (u16::from_be_bytes(ak) % 60000) + 1;
+        let mut v = adres.as_bytes().to_vec();
+        v.push(0);
+        v.extend_from_slice(&0u32.to_be_bytes()); // bayraklar: yalnız IPv4 tercihi yok, varsayılan
+        self.role_gonder(son, R_BEGIN, akis, &v, false).await?;
+        self.akis_alinan = 0;
+        self.akis_gonderme = 500;
+        self.gelen.clear();
+        self.akis_bitti = None;
+        loop {
+            let r = self.role_al().await?;
+            match r.komut {
+                R_CONNECTED if r.akis == akis && r.atlama == son => return Ok(akis),
+                R_END if r.akis == akis => return Err(Hata::AkisReddedildi(r.veri.first().copied().unwrap_or(0))),
+                R_SENDME => {}
+                _ => return Err(Hata::Protokol("BEGIN'e beklenmeyen yanıt")),
+            }
+        }
+    }
+
+    /// Bir relay hücresi okuyup durumu günceller (DATA -> tampon, END, SENDME'ler).
+    async fn bir_hucre_isle(&mut self, akis: u16) -> Result<(), Hata> {
+        let son = self.atlamalar.len() - 1;
+        let r = self.role_al().await?;
+        if r.atlama != son {
+            return Err(Hata::Protokol("relay hücresi beklenmeyen atlamadan"));
+        }
+        match r.komut {
+            R_DATA if r.akis == akis => {
+                if self.gelen.len() + r.veri.len() > 8 * 1024 * 1024 {
+                    return Err(Hata::Protokol("alım tamponu sınırı aşıldı"));
+                }
+                self.gelen.extend_from_slice(&r.veri);
+                self.alinan_veri_hucresi += 1;
+                self.akis_alinan += 1;
+                if self.alinan_veri_hucresi % DEVRE_SENDME_ARALIGI == 0 {
+                    let mut v = Vec::with_capacity(23);
+                    v.push(1);
+                    v.extend_from_slice(&20u16.to_be_bytes());
+                    v.extend_from_slice(&r.etiket);
+                    self.role_gonder(son, R_SENDME, 0, &v, false).await?;
+                }
+                if self.akis_alinan % AKIS_SENDME_ARALIGI == 0 {
+                    self.role_gonder(son, R_SENDME, akis, &[], false).await?;
+                }
+            }
+            R_END if r.akis == akis => self.akis_bitti = Some(r.veri.first().copied().unwrap_or(0)),
+            R_SENDME if r.akis == 0 => self.devre_gonderme += DEVRE_SENDME_ARALIGI as i32,
+            R_SENDME if r.akis == akis => self.akis_gonderme += AKIS_SENDME_ARALIGI as i32,
+            _ => return Err(Hata::Protokol("akışta beklenmeyen relay hücresi")),
+        }
+        Ok(())
+    }
+
+    /// Akışa veri yazar; gönderme penceresi dolarsa karşı tarafın SENDME'ini bekler.
+    pub async fn akis_yaz(&mut self, akis: u16, veri: &[u8]) -> Result<(), Hata> {
+        let son = self.atlamalar.len() - 1;
+        for parca in veri.chunks(RELAY_VERI_EN_COK) {
+            while self.akis_gonderme <= 0 || self.devre_gonderme <= 0 {
+                if self.akis_bitti.is_some() {
+                    return Err(Hata::Protokol("akış kapandı"));
+                }
+                self.bir_hucre_isle(akis).await?;
+            }
+            self.role_gonder(son, R_DATA, akis, parca, false).await?;
+            self.akis_gonderme -= 1;
+            self.devre_gonderme -= 1;
+        }
+        Ok(())
+    }
+
+    /// Akıştan okur; 0 = karşı taraf akışı kapattı (END).
+    pub async fn akis_oku(&mut self, akis: u16, tampon: &mut [u8]) -> Result<usize, Hata> {
+        loop {
+            if !self.gelen.is_empty() {
+                let n = self.gelen.len().min(tampon.len());
+                tampon[..n].copy_from_slice(&self.gelen[..n]);
+                self.gelen.drain(..n);
+                return Ok(n);
+            }
+            if self.akis_bitti.is_some() {
+                return Ok(0);
+            }
+            self.bir_hucre_isle(akis).await?;
+        }
+    }
+
+    /// Akışı bizden kapatır (END, sebep DONE) ve devreyi yıkar.
+    pub async fn akis_kapat(mut self, akis: u16) {
+        let son = self.atlamalar.len() - 1;
+        let _ = self.role_gonder(son, R_END, akis, &[6], false).await;
+        self.baglanti.kapat().await;
     }
 
     pub async fn kapat(self) {

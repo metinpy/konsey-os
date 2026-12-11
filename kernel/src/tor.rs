@@ -24,6 +24,8 @@ pub enum Hata {
     Protokol(&'static str),
     SurumUyusmuyor,
     BeklenmeyenHucre(u8),
+    /// Çıkış rölesi akışı reddetti (END sebebi: 1 MISC, 2 RESOLVEFAILED, 3 CONNECTREFUSED, 4 EXITPOLICY, 5 DESTROY, 6 DONE, 7 TIMEOUT...)
+    AkisReddedildi(u8),
 }
 
 impl From<tls::Hata> for Hata {
