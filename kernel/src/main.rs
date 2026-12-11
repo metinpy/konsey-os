@@ -39,6 +39,7 @@ macro_rules! yazdirln {
 }
 
 mod ag;
+mod apic;
 mod bellek;
 mod ekran;
 mod gdt;
@@ -127,6 +128,16 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     let mut ayirici = unsafe { bellek::KareAyirici::yeni(bolgeler) };
     bellek::yigin_baslat(&mut esleyici, &mut ayirici).expect("yığın başlatılamadı");
     yazdirln!("[tamam] Çekirdek yığını hazır: {} KiB", bellek::YIGIN_BOYUTU / 1024);
+
+    // ---- Kesme yolu: UEFI düzenlerinde eski PIC kesmeleri işlemciye ulaşmayabilir (LINT0 maskeli)
+    match apic::sanal_kablo_ac(&mut esleyici, &mut ayirici) {
+        Ok(d) => yazdirln!("[tamam] Yerel APIC sanal kablo kipi açıldı (x2apic={})", d.x2apic),
+        Err(e) => yazdirln!("[uyarı] APIC ayarlanamadı: {}", e),
+    }
+    if !kesme::zamanlayici_calisiyor() {
+        panic!("zamanlayıcı kesmesi gelmiyor: bu düzende kesme yolu (IOAPIC/APIC zamanlayıcısı) kurulmalı");
+    }
+    yazdirln!("[tamam] Zamanlayıcı kesmesi doğrulandı (tik geliyor)");
 
     let kutu = Box::new(41);
     let mut sayilar = Vec::new();

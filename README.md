@@ -12,7 +12,8 @@ sanal ağ kartının tüm trafiği: `ag.pcap`. Ağ sınaması için ana makinede
 | 3 | Sayfa tablosu, kare ayırıcı, çekirdek yığını, serbest bırakılan belleği sıfırlayan ayırıcı | tamam |
 | 4a | Async görev yürütücüsü (işbirlikçi çoklu görev), async TCP arayüzü | tamam |
 | T0 | Güvenilir rastgelelik (RDSEED/RDRAND + virtio-rng, DRBG) ve 9 kripto bilinen-cevap sınaması; geçmezse ağ açılmaz | tamam (QEMU'da) |
-| 4b | Sistem çağrıları, kullanıcı modu (Tor istemcisini çekirdekten ayırmak için); Tor'dan ÖNCE yapılacak | yok, sıradaki |
+| 4b | Kullanıcı modu (ring 3), süreç başına adres uzayı, SYSCALL/SYSRET, ELF yükleyici (W^X), işaretçi doğrulama; 7 saldırı testi | tamam (QEMU'da; KPTI/SMEP/SMAP yok) |
+| USB | UEFI imajı (`./calistir_usb.sh`: OVMF + xHCI USB depolama), PIC/APIC sanal kablo köprüsü; **gerçek donanım eksikleri için GERCEK_DONANIM.md** | QEMU'da tamam, gerçek donanımda denenmedi |
 | 5 | PCI taraması, virtio-net sürücüsü (rastgele MAC), TCP/IP (smoltcp: DHCP, ARP, TCP) | tamam (QEMU'da) |
 | 6 | Tor istemcisi (T0–T7, bkz. TOR_YOLHARITASI.md) | yok; kripto/TLS kütüphaneleri çekirdekte derleniyor (yoklama) |
 

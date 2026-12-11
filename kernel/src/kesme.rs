@@ -41,7 +41,13 @@ pub fn baslat() {
 
 /// PIC'i ve PIT'i ayarlar, kesmeleri açar.
 pub fn kesmeleri_ac() {
-    unsafe { PICLER.lock().initialize() };
+    unsafe {
+        let mut p = PICLER.lock();
+        p.initialize();
+        // initialize() üretici yazılımın bıraktığı maskeleri korur; UEFI üretici yazılımları APIC'e geçtikleri için
+        // tüm PIC hatlarını maskeli bırakabilir. Yalnızca zamanlayıcı (IRQ0), klavye (IRQ1) ve zincir (IRQ2) açılır.
+        p.write_masks(0b1111_1000, 0xFF);
+    }
     let bolen = (1_193_182 / PIT_HZ) as u16;
     unsafe {
         Port::<u8>::new(0x43).write(0x36); // kanal 0, kare dalga
@@ -139,6 +145,18 @@ extern "x86-interrupt" fn klavye(_cerceve: InterruptStackFrame) {
         }
     }
     unsafe { PICLER.lock().notify_end_of_interrupt(KLAVYE) };
+}
+
+/// Zamanlayıcı kesmesi gerçekten geliyor mu? (bir sonraki tike kadar, sınırlı süre bekler)
+pub fn zamanlayici_calisiyor() -> bool {
+    let baslangic = TIKLAR.load(Ordering::Relaxed);
+    for _ in 0..400_000_000u64 {
+        if TIKLAR.load(Ordering::Relaxed) > baslangic + 1 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
 }
 
 /// Tampondaki bir sonraki tuşu döndürür (yoksa None). Kesmeler kapatılarak kilitlenme önlenir.
