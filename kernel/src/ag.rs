@@ -1,7 +1,7 @@
 //! virtio-net sürücüsü (eski/"legacy" G/Ç portu arayüzü, yoklama ile).
 //! Anonimlik (SARTNAME G4): aygıtın donanım MAC adresi KULLANILMAZ; her açılışta yeni rastgele,
 //! yerel yönetilen bir MAC üretilir ve tüm çerçeveler bununla gönderilir.
-use crate::{bellek::KareAyirici, pci, rastgele};
+use crate::{bellek::KareAyirici, pci, rng};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
@@ -126,7 +126,7 @@ impl VirtioAg {
             ag.donanim_mac[i] = ag.o8(KAYIT_MAC + i as u16);
         }
         // Kimlik gizleme: donanım MAC'i yerine rastgele, yerel yönetilen, tekil MAC.
-        let r = rastgele::u64().to_le_bytes();
+        let r = rng::u64().to_le_bytes();
         ag.mac = [(r[0] & 0xFC) | 0x02, r[1], r[2], r[3], r[4], r[5]];
 
         ag.rx = ag.kuyruk_kur(ayirici, 0)?;

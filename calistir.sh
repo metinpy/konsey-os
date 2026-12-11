@@ -2,16 +2,27 @@
 # KonseyOS çekirdeğini derler, önyükleme imajını üretir ve QEMU'da açar.
 # Seri çıktı: seri.log. Ekran görüntüsü / tuş göndermek için monitör soketi: kmon.sock
 # Ağ: virtio-net (eski arayüz), kullanıcı ağı; sanal kartın tüm trafiği ag.pcap dosyasına yakalanır.
+#
+# Ortam değişkenleri (rastgelelik senaryolarını denemek için):
+#   CPU=max        (varsayılan) RDRAND/RDSEED var;  CPU=qemu64  RDRAND/RDSEED yok
+#   VRNG=evet      (varsayılan) virtio-rng aygıtı var;  VRNG=hayir  yok
 set -e
 cd "$(dirname "$0")"
+CPU=${CPU:-max}
+VRNG=${VRNG:-evet}
 cargo build -p kernel --release --target x86_64-unknown-none
 cargo run -q -p boot --release -- target/x86_64-unknown-none/release/kernel target/konsey-bios.img
 rm -f kmon.sock seri.log ag.pcap
+RNG_ARG=()
+if [ "$VRNG" = "evet" ]; then
+  RNG_ARG=(-object rng-random,id=rng0,filename=/dev/urandom -device virtio-rng-pci,rng=rng0,disable-modern=on)
+fi
 exec qemu-system-x86_64 \
-  -machine accel=kvm:tcg -cpu max -m 256 \
+  -machine accel=kvm:tcg -cpu "$CPU" -m 256 \
   -drive format=raw,file=target/konsey-bios.img \
   -netdev user,id=n0 \
   -device virtio-net-pci,netdev=n0,disable-modern=on \
+  "${RNG_ARG[@]}" \
   -object filter-dump,id=f0,netdev=n0,file=ag.pcap \
   -serial file:seri.log \
   -display none \

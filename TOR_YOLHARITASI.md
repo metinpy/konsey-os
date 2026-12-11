@@ -20,7 +20,7 @@ Riskler:
 
 | No | İş | Test | Durum |
 |----|----|------|-------|
-| T0 | Güvenilir entropi: RDRAND + virtio-rng karışımı, ChaCha20 tabanlı DRBG, `getrandom` bağlantısı. RDRAND ve virtio-rng yoksa Tor başlatılmaz (başarısızlık anonimliği düşürmez). | Çıktı istatistik sınamaları; entropi yoksa reddetme sınaması | yok |
+| T0 | Güvenilir entropi: RDSEED/RDRAND + virtio-rng karışımı (SHA-512), ChaCha20 DRBG, her kaynağa sağlık sınaması, 1 MiB'ta yeniden tohumlama. Hiç sağlıklı kaynak yoksa ağ açılmaz (başarısızlık anonimliği düşürmez). `getrandom` bağlantısı T1'de eklenecek. | DRBG istatistik sınaması; kaynak yokken reddetme sınaması | **tamam** (QEMU'da; iki senaryo geçti) |
 | T1 | TLS istemcisi: rustls + RustCrypto sağlayıcısı, `async` TCP akışına bağlı, zaman sağlayıcısı. Tor, TLS sertifikasını doğrulamaz (kimlik doğrulama Tor hücreleriyle yapılır), bu yüzden özel bir "her sertifikayı kabul et" doğrulayıcısı gerekir. | Gerçek bir Tor rölesine TLS el sıkışması | yok |
 | T2 | Tor bağlantı protokolü (link v4/v5): hücre kodlayıcı, VERSIONS, CERTS, AUTH_CHALLENGE, NETINFO; röle kimliğinin (Ed25519 + RSA) sertifika zinciriyle doğrulanması | Gerçek rölede kimlik doğrulaması | yok |
 | T3 | Devre kurma: CREATE2/ntor (X25519 + HKDF-SHA256), EXTEND2, röle şifrelemesi (AES-128-CTR + SHA-1 özeti), akış kontrolü (SENDME), RELAY_BEGIN/DATA/END | 3 sekmeli devre kurup HTTP isteği | yok |
@@ -28,6 +28,17 @@ Riskler:
 | T5 | İç arayüz: `tor_baglan(ad, port)`; DNS ismi Tor içinde (rölede) çözülür, yerel DNS yok | pcap: yalnızca guard bağlantıları, UDP/53 yok | yok |
 | T6 | Tek çıkış yolu: ham TCP/IP yalnızca Tor modülüne açık; başka kod doğrudan dışarı çıkamaz. Tor yoksa trafik kesilir. | Tüm modüller üzerinden doğrudan çıkış denemesi başarısız olmalı | yok |
 | T7 | `anonimlik/` test düzeneğiyle tüm şartname maddelerini yeniden ölç | G1–G4 gerçek ağda | yok |
+
+## Risk kaydı (sıfırlanamaz; azaltılır ve ölçülür)
+
+| Risk | Azaltma | Kalan risk | Durum |
+|------|---------|------------|-------|
+| Zayıf rastgelelik (anahtarlar tahmin edilebilir) | T0: RDSEED/RDRAND + virtio-rng karışımı, sağlık sınaması, DRBG; kaynak yoksa ağ ve TLS **açılmaz**; zayıf yedek yok | Tek bir kaynak varsa ona güvenilir; donanım RNG'sinin arka kapılı olma ihtimali (karıştırma bunu azaltır, sıfırlamaz); gerçek donanımda test edilmedi | azaltıldı |
+| Kripto kütüphanesi yanlış derlenmiş/bozuk | Her açılışta 9 bilinen-cevap sınaması (SHA-1/256/512, AES-128, ChaCha20, HMAC, HKDF, X25519, Ed25519); geçmezse ağ açılmaz | KAT yan kanalları, tasarım hatalarını veya tedarik zinciri saldırısını yakalamaz; `rustls-rustcrypto` ön sürüm ve denetimsiz | kısmen azaltıldı |
+| Her şey ring 0'da: bellek hatası tüm sistemi ele geçirir | Rust bellek güvenliği; `unsafe` modüllerde sınırlı. **Asıl azaltma: Aşama 4b (kullanıcı modu) Tor'dan ÖNCE** | 4b yapılana kadar risk tam | **açık, sıradaki iş** |
+| Doğrulanmamış röle listesi (T4) | T4'te dizin imzası doğrulaması + sabitlenmiş otorite anahtarları | T4 yapılana kadar istemci anonim sayılmaz | açık |
+| Tedarik zinciri (crates.io bağımlılıkları) | Sürümler `Cargo.lock` ile sabit | İnceleme/yeniden üretilebilir derleme yok | açık |
+| Çok işlemcili/yan kanal saldırıları | Tek işlemcili tasarım | Zamanlama yan kanalları değerlendirilmedi | açık |
 
 ## Dürüst beklenti
 

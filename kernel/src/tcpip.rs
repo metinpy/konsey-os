@@ -5,7 +5,7 @@
 //! paket/soket erişimi görmez (SARTNAME bölüm 3: tek çıkış yolu ilkesi için ilk adım).
 use crate::ag::VirtioAg;
 use crate::gorev;
-use crate::rastgele;
+use crate::rng;
 use alloc::vec;
 use core::future::poll_fn;
 use core::task::Poll;
@@ -40,7 +40,7 @@ pub enum Hata {
 /// Ağ yığınını kurar (cihaz yığına taşınır).
 pub fn kur(mut cihaz: VirtioAg) {
     let mut ayar = Config::new(HardwareAddress::Ethernet(EthernetAddress(cihaz.mac)));
-    ayar.random_seed = rastgele::u64();
+    ayar.random_seed = rng::u64();
     let arayuz = Interface::new(ayar, &mut cihaz, simdi());
     let mut soketler = SocketSet::new(vec![]);
     let dhcp = soketler.add(dhcpv4::Socket::new());
@@ -99,7 +99,7 @@ pub async fn baglan(hedef: [u8; 4], port: u16) -> Result<Akis, Hata> {
             tcp::SocketBuffer::new(vec![0u8; 4096]),
             tcp::SocketBuffer::new(vec![0u8; 4096]),
         ));
-        let yerel_port = 49152 + (rastgele::u64() % 16000) as u16;
+        let yerel_port = 49152 + (rng::u64() % 16000) as u16;
         let uzak = (IpAddress::v4(hedef[0], hedef[1], hedef[2], hedef[3]), port);
         let Yigin { arayuz, soketler, .. } = y;
         if soketler.get_mut::<tcp::Socket>(t).connect(arayuz.context(), uzak, yerel_port).is_err() {

@@ -43,9 +43,10 @@ mod bellek;
 mod ekran;
 mod gdt;
 mod gorev;
+mod kat;
 mod kesme;
 mod pci;
-mod rastgele;
+mod rng;
 mod seri;
 mod tcpip;
 
@@ -122,13 +123,41 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
         if sifirlama_testi() { "tamam" } else { "BAŞARISIZ" }
     );
 
-    // ---- Aşama 5: ağ aygıtı
-    match ag::VirtioAg::baslat(&mut ayirici, ofset) {
-        Some(aygit) => {
-            yazdirln!("[tamam] virtio-net bulundu; donanım MAC kullanılmıyor, rastgele MAC: {:02x?}", aygit.mac);
-            tcpip::kur(aygit);
+    // ---- T0: kripto kendi kendine sınamalar ve güvenilir rastgelelik
+    yazdirln!();
+    yazdirln!("Kripto bilinen-cevap sınamaları:");
+    let (toplam, gecen) = kat::calistir();
+    let kat_tamam = toplam == gecen;
+    let guvenli_rastgelelik = match rng::baslat(&mut ayirici, ofset) {
+        Ok(k) => {
+            yazdirln!(
+                "[tamam] Rastgelelik kaynakları: RDSEED={} RDRAND={} virtio-rng={}",
+                k.rdseed, k.rdrand, k.virtio_rng
+            );
+            let ist = rng::istatistik_sinamasi();
+            yazdirln!("[{}] DRBG istatistik sınaması", if ist { "tamam" } else { "BAŞARISIZ" });
+            ist
         }
-        None => yazdirln!("[uyarı] virtio-net aygıtı bulunamadı"),
+        Err(e) => {
+            yazdirln!("[ENGEL] güvenilir rastgelelik kaynağı yok: {:?}", e);
+            false
+        }
+    };
+
+    // ---- Aşama 5: ağ aygıtı. Kripto sınamaları geçmeden ve güvenilir rastgelelik olmadan AÇILMAZ
+    // (başarısızlık anonimliği düşürmez: rastgele MAC/port ve ileride TLS/Tor anahtarları buna bağlı).
+    let mut ag_acik = false;
+    if kat_tamam && guvenli_rastgelelik {
+        match ag::VirtioAg::baslat(&mut ayirici, ofset) {
+            Some(aygit) => {
+                yazdirln!("[tamam] virtio-net bulundu; donanım MAC kullanılmıyor, rastgele MAC: {:02x?}", aygit.mac);
+                tcpip::kur(aygit);
+                ag_acik = true;
+            }
+            None => yazdirln!("[uyarı] virtio-net aygıtı bulunamadı"),
+        }
+    } else {
+        yazdirln!("[ENGEL] Ağ BAŞLATILMADI: kripto sınamaları veya güvenilir rastgelelik sağlanamadı.");
     }
 
     // ---- Aşama 4a: görevler
@@ -136,7 +165,9 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     yazdirln!("Görevler başlatılıyor (işbirlikçi çoklu görev)...");
     gorev::baslat(kalp_atisi());
     gorev::baslat(klavye_gorevi());
-    gorev::baslat(ag_sinamasi());
+    if ag_acik {
+        gorev::baslat(ag_sinamasi());
+    }
     gorev::calistir()
 }
 
