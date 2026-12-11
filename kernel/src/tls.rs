@@ -29,6 +29,28 @@ pub enum Hata {
     Tls(RustlsHata),
     Kapandi,
     Yapilandirma(&'static str),
+    /// Alttaki akıştan (ör. Tor akışı) gelen hata
+    Alt(String),
+}
+
+/// TLS'in üzerinde çalıştığı bayt akışı: doğrudan TCP ya da Tor akışı.
+pub trait BaytAkisi {
+    async fn yaz_hepsi(&mut self, veri: &[u8]) -> Result<(), Hata>;
+    /// 0 = karşı taraf kapattı
+    async fn oku(&mut self, tampon: &mut [u8]) -> Result<usize, Hata>;
+    async fn kapat(self);
+}
+
+impl BaytAkisi for Akis {
+    async fn yaz_hepsi(&mut self, veri: &[u8]) -> Result<(), Hata> {
+        Akis::yaz_hepsi(self, veri).await.map_err(Hata::Ag)
+    }
+    async fn oku(&mut self, tampon: &mut [u8]) -> Result<usize, Hata> {
+        Akis::oku(self, tampon).await.map_err(Hata::Ag)
+    }
+    async fn kapat(self) {
+        Akis::kapat(self).await
+    }
 }
 
 impl From<AgHata> for Hata {
@@ -116,6 +138,42 @@ impl ServerCertVerifier for Dogrulayici {
     }
 }
 
+/// YALNIZCA SINAMA: true iken web kipi kök listesi BOŞ olur (bilinmeyen yayıncı reddi sınanır).
+pub static SINAMA_BOS_KOK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Web kipi zamanı: yalnızca imzası doğrulanmış uzlaşıdan türeyen güvenilir saat; yoksa None (sertifika REDDEDİLİR).
+#[derive(Debug)]
+struct GuvenilirZaman;
+
+impl TimeProvider for GuvenilirZaman {
+    fn current_time(&self) -> Option<UnixTime> {
+        crate::zaman::guvenilir_simdi().map(|s| UnixTime::since_unix_epoch(core::time::Duration::from_secs(s)))
+    }
+}
+
+/// Web (HTTPS) kipi: sertifika zinciri Mozilla kök sertifikalarına karşı, ad ve süre dahil GERÇEKTEN doğrulanır.
+fn web_yapilandirma() -> Result<Arc<ClientConfig>, Hata> {
+    use rustls::client::WebPkiServerVerifier;
+    use rustls::RootCertStore;
+    let saglayici = Arc::new(rustls_rustcrypto::provider());
+    let mut kok = RootCertStore::empty();
+    if SINAMA_BOS_KOK.load(Ordering::Relaxed) {
+        // sınama: yalnızca TEK, alakasız kök (gerçek yayıncı listede yok -> UnknownIssuer beklenir)
+        kok.extend(webpki_roots::TLS_SERVER_ROOTS.iter().take(1).cloned());
+    } else {
+        kok.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+    let dogrulayici = WebPkiServerVerifier::builder_with_provider(Arc::new(kok), saglayici.clone())
+        .build()
+        .map_err(|_| Hata::Yapilandirma("web doğrulayıcı"))?;
+    let cfg = ClientConfig::builder_with_details(saglayici, Arc::new(GuvenilirZaman))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| Hata::Yapilandirma("protokol sürümleri"))?
+        .with_webpki_verifier(dogrulayici)
+        .with_no_client_auth();
+    Ok(Arc::new(cfg))
+}
+
 fn yapilandirma() -> Result<Arc<ClientConfig>, Hata> {
     let saglayici = Arc::new(rustls_rustcrypto::provider());
     let algs = saglayici.signature_verification_algorithms;
@@ -154,8 +212,8 @@ enum Is {
 }
 
 /// TLS ile sarılmış bir TCP akışı.
-pub struct TlsAkis {
-    akis: Akis,
+pub struct TlsAkis<A = Akis> {
+    akis: A,
     bag: UnbufferedClientConnection,
     gelen: Vec<u8>,  // soketten gelen, henüz çözülmemiş TLS baytları
     giden: Vec<u8>,  // gönderilmeyi bekleyen TLS baytları
@@ -164,8 +222,8 @@ pub struct TlsAkis {
     kapandi: bool,
 }
 
-/// `akis` üzerinde TLS el sıkışması yapar.
-pub async fn baglan(akis: Akis) -> Result<TlsAkis, Hata> {
+/// Akış üzerinde TOR BAĞLANTISI kipinde TLS el sıkışması yapar (zincir doğrulanmaz, imza doğrulanır).
+pub async fn baglan<A: BaytAkisi>(akis: A) -> Result<TlsAkis<A>, Hata> {
     let ad = ServerName::try_from(rastgele_ad()).map_err(|_| Hata::Yapilandirma("SNI adı"))?;
     let bag = UnbufferedClientConnection::new(yapilandirma()?, ad)?;
     let mut t = TlsAkis { akis, bag, gelen: Vec::new(), giden: Vec::new(), acik: Vec::new(), hazir: false, kapandi: false };
@@ -173,7 +231,16 @@ pub async fn baglan(akis: Akis) -> Result<TlsAkis, Hata> {
     Ok(t)
 }
 
-impl TlsAkis {
+/// Akış üzerinde WEB kipinde TLS: gerçek ad (SNI), sertifika zinciri ve süre doğrulaması. Doğrulanamazsa HATA döner.
+pub async fn baglan_web<A: BaytAkisi>(akis: A, ana_bilgisayar: &str) -> Result<TlsAkis<A>, Hata> {
+    let ad = ServerName::try_from(String::from(ana_bilgisayar)).map_err(|_| Hata::Yapilandirma("sunucu adı"))?;
+    let bag = UnbufferedClientConnection::new(web_yapilandirma()?, ad)?;
+    let mut t = TlsAkis { akis, bag, gelen: Vec::new(), giden: Vec::new(), acik: Vec::new(), hazir: false, kapandi: false };
+    t.calistir(Amac::ElSikisma).await?;
+    Ok(t)
+}
+
+impl<A: BaytAkisi> TlsAkis<A> {
     async fn calistir(&mut self, amac: Amac<'_>) -> Result<(), Hata> {
         let mut yazildi = false;
         loop {

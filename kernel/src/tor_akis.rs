@@ -23,6 +23,18 @@ pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi
     Ok(TorAkisi { devre, akis, cikis_ip })
 }
 
+impl crate::tls::BaytAkisi for TorAkisi {
+    async fn yaz_hepsi(&mut self, veri: &[u8]) -> Result<(), crate::tls::Hata> {
+        TorAkisi::yaz_hepsi(self, veri).await.map_err(crate::tls::Hata::Alt)
+    }
+    async fn oku(&mut self, tampon: &mut [u8]) -> Result<usize, crate::tls::Hata> {
+        TorAkisi::oku(self, tampon).await.map_err(crate::tls::Hata::Alt)
+    }
+    async fn kapat(self) {
+        TorAkisi::kapat(self).await
+    }
+}
+
 impl TorAkisi {
     pub async fn yaz_hepsi(&mut self, veri: &[u8]) -> Result<(), String> {
         self.devre.akis_yaz(self.akis, veri).await.map_err(|e| format!("{:?}", e))

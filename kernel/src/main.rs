@@ -59,6 +59,7 @@ mod tor_sertifika;
 mod tor_devre;
 mod tor_akis;
 mod tor_dizin;
+mod tor_https;
 mod tor_guven;
 mod tor_uzlasi;
 mod zaman;
@@ -253,7 +254,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     gorev::baslat(klavye_gorevi());
     if ag_acik {
         gorev::baslat(ag_sinamasi());
-        gorev::baslat(t5_sinamasi());
+        gorev::baslat(https_sinamasi());
     }
     gorev::calistir()
 }
@@ -410,7 +411,76 @@ async fn t4_sinamasi() {
     yazdirln!("[görev D] T4 sınaması bitti");
 }
 
+/// Görev D (HTTPS sınaması): Tor üzerinden gerçek HTTPS; bilerek bozuk sertifikalı siteler REDDEDİLMELİ.
+async fn https_sinamasi() {
+    if tcpip::adres_bekle(20_000).await.is_err() {
+        return;
+    }
+    let o = match tor_dizin::onyukle().await {
+        Ok(o) => o,
+        Err(e) => {
+            yazdirln!("[görev D] AÇILIŞ BAŞARISIZ: {}", e);
+            return;
+        }
+    };
+    yazdirln!("[görev D] güvenilir saat: {:?}", zaman::guvenilir_simdi());
+    // 1) olumlu: geçerli sertifikalı siteler
+    for (ana, yol) in [("check.torproject.org", "/api/ip"), ("example.com", "/")] {
+        match tor_https::https_getir(&o, ana, yol).await {
+            Ok(y) => {
+                let govde = core::str::from_utf8(&y.govde).unwrap_or("(UTF-8 değil)");
+                let ozet: alloc::string::String = govde.chars().take(120).collect();
+                yazdirln!("[görev D] HTTPS {}{} -> {} | {} bayt | {}", ana, yol, y.durum, y.govde.len(), ozet.replace('\n', " "));
+            }
+            Err(e) => yazdirln!("[görev D] HTTPS {}{} BAŞARISIZ: {}", ana, yol, e),
+        }
+    }
+    // 2) olumsuz: sertifikası geçersiz siteler (herkese açık test siteleri) REDDEDİLMELİ
+    // Aynı GEÇERLİ example.com sertifikasına karşı üç farklı bozulma: her biri sertifika sebebiyle reddedilmeli.
+    let mut reddedilen = 0;
+    let mut toplam = 0;
+    let sinamalar: [(&str, &str); 3] = [
+        ("yanlış ad (wrong.host.badssl.com)", "ad"),
+        ("saat 2 yıl ileride (süresi dolmuş olmalı)", "zaman"),
+        ("tek alakasız kök (bilinmeyen yayıncı)", "kok"),
+    ];
+    for (aciklama, tur) in sinamalar {
+        toplam += 1;
+        let eski_saat = zaman::guvenilir_simdi();
+        match tur {
+            "zaman" => zaman::guvenilir_ayarla(eski_saat.unwrap_or(0) + 2 * 365 * 86_400),
+            "kok" => tls::SINAMA_BOS_KOK.store(true, core::sync::atomic::Ordering::Relaxed),
+            _ => {}
+        }
+        // ad sınaması: sertifikası bilerek başka bir ada verilmiş herkese açık test sitesi (SNI ile aynı ad)
+        let ana = if tur == "ad" { "wrong.host.badssl.com" } else { "example.com" };
+        let sonuc = tor_https::el_sikisma_dene(&o, ana, ana).await;
+        // eski duruma dön
+        tls::SINAMA_BOS_KOK.store(false, core::sync::atomic::Ordering::Relaxed);
+        if let Some(s) = eski_saat {
+            zaman::guvenilir_ayarla(s);
+        }
+        match sonuc {
+            Ok(s) => yazdirln!("[görev D] BAŞARISIZ: {} KABUL EDİLDİ ({})", aciklama, s),
+            Err(e) if e.contains("InvalidCertificate") => {
+                let kisa: alloc::string::String = e.chars().take(140).collect();
+                yazdirln!("[görev D] {} REDDEDİLDİ (sertifika hatası): {}", aciklama, kisa);
+                reddedilen += 1;
+            }
+            Err(e) => yazdirln!("[görev D] {}: sertifika dışı hata (sayılmadı): {}", aciklama, e),
+        }
+    }
+    // doğru kontrol: sınama bitince normal bağlantı yine çalışmalı
+    match tor_https::el_sikisma_dene(&o, "example.com", "example.com").await {
+        Ok(s) => yazdirln!("[görev D] kontrol: doğru ad/saat/kök ile example.com KABUL EDİLDİ ({})", s),
+        Err(e) => yazdirln!("[görev D] BAŞARISIZ kontrol: {}", e),
+    }
+    yazdirln!("[görev D] OLUMSUZ SINAMA: {}/{} bozulma sertifika hatasıyla reddedildi", reddedilen, toplam);
+    yazdirln!("[görev D] HTTPS sınaması bitti");
+}
+
 /// Görev D (T5 sınaması): doğrulanmış uzlaşıyla Tor üzerinden gerçek bir hedefe bağlan; olumsuz durumları dene.
+#[allow(dead_code)]
 async fn t5_sinamasi() {
     if tcpip::adres_bekle(20_000).await.is_err() {
         return;

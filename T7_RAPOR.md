@@ -52,3 +52,13 @@ karşılığı olmayanlar "uygulanamaz" diye açıkça yazıldı. Kanıt dosyala
 başka hiçbir yoldan paket çıkarmıyor. Bu, "anonimlik tabanının sağlam olması" yolunda ölçülebilir bir ilerlemedir. **Ancak şu an bir işletim
 sistemi değil, bir Tor istemcisi taşıyan araştırma çekirdeğidir; gerçek donanımda denenmedi, denetlenmedi, kullanıcıya dönük uygulaması yok.
 Gerçek bir anonimlik ihtiyacı için kullanılmamalıdır.**
+
+## Güncelleme (sonraki iş): HTTPS Tor üzerinde
+
+Madde 6'daki "HTTPS yok" kısmen giderildi: TLS artık Tor akışı üzerinde web kipinde çalışıyor (gerçek sertifika zinciri, ad ve süre
+doğrulaması; kök sertifikalar `webpki-roots`/Mozilla). QEMU'da: check.torproject.org `IsTor:true`, example.com 200; sertifika sınamaları
+(yanlış ad, süresi dolmuş, bilinmeyen yayıncı) 3/3 sertifika hatasıyla reddedildi, kontrol bağlantısı kabul edildi; yakalamada DNS yok, dış
+hedeflerin hepsi Tor rölesi. Açık kalanlar: kullanıcıya dönük uygulama/kabuk yok; `webpki-roots` denetlenmemiş tedarik zinciri bağımlılığı;
+yönlendirme/çerez/JavaScript yok; "güvenilir saat" RTC'nin imzalı uzlaşı penceresine sıkıştırılmışıdır (hâlâ pencere kadar belirsizlik).
+(`badssl.com` süresi-dolmuş/kendinden imzalı sitelerine Tor çıkışlarından bağlanılamadı; bu nedenle o iki durum canlı siteyle değil,
+yukarıdaki saat/kök sınamalarıyla ölçüldü.)

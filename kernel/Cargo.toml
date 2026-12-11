@@ -27,5 +27,6 @@ sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 smoltcp = { version = "0.14.0", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-dhcpv4", "socket-icmp"] }
 spin = "0.12.3"
+webpki-roots = "1"
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets"] }
 x86_64 = "0.15.5"

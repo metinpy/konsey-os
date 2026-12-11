@@ -97,6 +97,29 @@ pub fn simdi_unix() -> u64 {
     unix_zaman(y, a, g, sa, dk, sn)
 }
 
+// ---- güvenilir zaman: imzası doğrulanmış uzlaşının geçerlilik penceresi + monoton tik (RTC'ye güvenmez)
+
+static GUV_TABAN_UNIX: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static GUV_TABAN_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// İmzası doğrulanmış uzlaşıdan sonra çağrılır: `unix`, uzlaşının geçerlilik penceresine sıkıştırılmış zamandır.
+/// Bundan sonra zaman, çekirdeğin monoton sayacıyla ilerler. TLS sertifika süreleri bu saate göre denetlenir.
+pub fn guvenilir_ayarla(unix: u64) {
+    use core::sync::atomic::Ordering::SeqCst;
+    GUV_TABAN_MS.store(crate::gorev::simdi_ms(), SeqCst);
+    GUV_TABAN_UNIX.store(unix, SeqCst);
+}
+
+/// Güvenilir saat ayarlanmadıysa None (web sertifikaları o zaman REDDEDİLİR: fail-closed).
+pub fn guvenilir_simdi() -> Option<u64> {
+    use core::sync::atomic::Ordering::SeqCst;
+    let taban = GUV_TABAN_UNIX.load(SeqCst);
+    if taban == 0 {
+        return None;
+    }
+    Some(taban + (crate::gorev::simdi_ms() - GUV_TABAN_MS.load(SeqCst)) / 1000)
+}
+
 /// Kendi kendini sınama: bilinen tarihler.
 pub fn sinama() -> bool {
     unix_zaman(1970, 1, 1, 0, 0, 0) == 0

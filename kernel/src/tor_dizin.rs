@@ -73,6 +73,8 @@ pub async fn onyukle() -> Result<Onyukleme, String> {
     let (govde, kaynak) = yedekten_getir("/tor/status-vote/current/consensus-microdesc", 16 * 1024 * 1024).await?;
     let uzlasi_metni = String::from_utf8(govde).map_err(|_| String::from("uzlaşı UTF-8 değil"))?;
     let uzlasi = uz::uzlasi_dogrula(&uzlasi_metni, &sertifikalar, simdi).map_err(|e| format!("uzlaşı doğrulanamadı: {:?}", e))?;
+    // güvenilir saat: RTC, doğrulanmış uzlaşının geçerlilik penceresine sıkıştırılır (RTC çok yanlışsa pencere kazanır)
+    crate::zaman::guvenilir_ayarla(simdi.clamp(uzlasi.gecerli_baslangic, uzlasi.gecerlilik_sonu));
     crate::yazdirln!(
         "[açılış] UZLAŞI DOĞRULANDI ({}.{}.{}.{}'den): {} bayt, {}/{} otorite imzası geçerli, {} röle",
         kaynak[0], kaynak[1], kaynak[2], kaynak[3], uzlasi_metni.len(), uzlasi.gecerli_imza, OTORITELER.len(), uzlasi.roleler.len()

@@ -23,7 +23,8 @@ Ayrıntılı ve dürüst ölçüm: **T7_RAPOR.md**.
 | T2 | Tor bağlantı protokolü, röle kimliği (RSA+Ed25519 zinciri) doğrulaması | tamam (QEMU) |
 | T3 | ntor, 3 atlamalı devre, katmanlı şifreleme, dizin akışı, SENDME | tamam (QEMU) |
 | T4 | Çekirdeğe sabitli 9 otorite; imzalı uzlaşı doğrulaması (5/9), röle seçimi | tamam (QEMU) |
-| T5 | `tor_baglan(host, port)`: çıkış rölesi üzerinden gerçek bağlantı, DNS çıkışta | tamam (QEMU; yalnız düz HTTP denendi) |
+| T5 | `tor_baglan(host, port)`: çıkış rölesi üzerinden gerçek bağlantı, DNS çıkışta | tamam (QEMU) |
+| HTTPS | Tor akışı üzerinde web kipi TLS: Mozilla kökleriyle zincir, ad ve süre doğrulaması; güvenilir saat imzalı uzlaşıdan | tamam (QEMU): check.torproject.org `IsTor:true`; yanlış ad / süresi dolmuş / bilinmeyen yayıncı 3/3 reddedildi |
 | T6 | Çıkış filtresi: yalnızca ARP, DHCP ve onaylı Tor rölesi TCP'si ağa çıkar | tamam (QEMU) |
 | T7 | Şartnamenin yeniden ölçümü | tamam: T7_RAPOR.md |
 
@@ -32,7 +33,7 @@ Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_
 ## Anonimlik özeti (ayrıntı: T7_RAPOR.md)
 
 QEMU'da ölçüldü: ağdan yalnızca Tor rölelerine TCP, DHCP ve ARP çıkıyor; DNS/ICMP/IPv6/NTP yok; doğrudan bağlantı denemeleri engelleniyor;
-MAC her açılışta rastgele. **Açık:** TLS parmak izi Tor istemcisine benzemiyor, giriş rölesi kalıcılığı yok, saat güvensiz, HTTPS/uygulama yok,
+MAC her açılışta rastgele. **Açık:** TLS parmak izi Tor istemcisine benzemiyor, giriş rölesi kalıcılığı yok, saat güvensiz (HTTPS için uzlaşıdan türeyen saat kullanılır), kullanıcıya dönük uygulama yok,
 kapanışta RAM silme yok, kripto kütüphaneleri denetlenmemiş, gerçek donanım denenmedi, ring-0 kod filtreyi atlayabilir.
 
 ## Bilinen sınırlar
