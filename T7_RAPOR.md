@@ -1,0 +1,54 @@
+# T7 raporu: anonimlik şartnamesinin yeniden ölçümü
+
+Tarih: 2026-12-11. Ölçüm ortamı: **yalnızca QEMU** (virtio-net, kullanıcı-kipi ağ, gerçek internet). Gerçek donanımda
+**hiçbir şey ölçülmedi**. Şartname Tails dönemi için yazılmıştı; her madde burada Rust çekirdeği için yorumlandı,
+karşılığı olmayanlar "uygulanamaz" diye açıkça yazıldı. Kanıt dosyaları (`t7/`, git dışı): `kosu1.pcap`
+(SHA-256 `754fbe8d…ee256`, 5679 paket), `kosu1.seri.log` (SHA-256 `146889fe…87327`).
+
+## Sonuç tablosu
+
+| No | Madde | Sonuç | Kanıt ve kapsam |
+|----|-------|-------|-----------------|
+| G1 | Tüm trafik Tor'a giden TCP | **geçti** (QEMU, tek koşu) | 5679 paket: 5671 TCP, 4 DHCP, 4 ARP. DNS, ICMP, IPv6, NTP, başka UDP: 0. 12 dış TCP hedefinin 10'u güncel uzlaşıdaki Tor röleleri, 2'si çekirdeğe sabitlenmiş ama artık kapalı yedek röleler (bağlantı kurulamadı). Hiçbiri "röle olmayan" değil. |
+| G2 | Tor dışı doğrudan bağlantı başarısız | **geçti** | `1.1.1.1:443` ve `10.0.2.2:7777` doğrudan TCP denemeleri engellendi; 8 ham sızıntı çerçevesi (DNS×2, NTP, ICMP, izinsiz TCP×2, IP parçası, IPv6) cihaz katmanında düşürüldü; yakalamada bu hedeflere 0 paket. |
+| G3 | Yerelde DNS yok, ad çözümleme Tor içinde | **geçti** | Yakalamada UDP/53 yok; 53. porta tek TCP bağlantısı, o portu OR portu yapan bir Tor rölesine TLS el sıkışması (analizör düzeltildi, bkz. aşağıda). Çıkış rölesi `icanhazip.com`'u çözüp bağlandı; geçersiz ad çıkışta `RESOLVEFAILED` döndü. |
+| G4 | Her açılışta rastgele MAC | **geçti** (virtio-net) | Koşu 1: `92:a7:2b:83:a8:00`, koşu 2: `16:86:96:98:d6:64`. İkisinde de yerel yönetilen bit açık, çoklu yayın biti kapalı. Gerçek ağ kartı sürücüsü yok, orada ölçülemez. |
+| G5 | Saat dilimi UTC, genel ana makine adı | **kısmen / büyük ölçüde geçti** | DHCP paketlerinde ana makine adı (12), satıcı sınıfı (60), FQDN (81), UUID (97) seçeneği yok. İstemci kimliği (61) yalnızca rastgele MAC. Çekirdekte saat dilimi ve ana makine adı kavramı yok; RTC UTC varsayılır. Tor NETINFO'da saat 0 gönderilir, TLS SNI rastgele. |
+| G6 | RAM'de çalışma, disk yok, kapanışta silme | **kısmen** | Çekirdekte depolama aygıtı sürücüsü yok (kaynak taraması: virtio-blk/AHCI/NVMe/ATA yok), yani oturum diske yazamaz. Serbest bırakılan yığın ve süreç kareleri sıfırlanıyor (açılış sınaması). **Kapanışta RAM silme yok** (kapatma kodu da yok); bellek dökümü sınaması yapılmadı. |
+| G7 | Kendiliğinden dış bağlantı yok | **geçti** (çekirdek kapsamında) | `tcpip::baglan` yalnızca `tor_dizin.rs`'ten (2 yer) ve bilerek engellenen G2 sınamasından çağrılıyor. Güncelleme, telemetri, hata raporu kodu yok. Çıkış filtresi başka her şeyi düşürür. Not: açılışta yedek röle IP'mizi görür (Tor'da da öyle). |
+| G8 | Tor Browser parmak izi | **uygulanamaz** | Çekirdekte tarayıcı yok. |
+| G9 | Ek araçlar yalnızca Tor üzerinden | **uygulanamaz** | Araçlar (torkit) Tails tabanlıydı ve çekirdeğe entegre değil. |
+| G10 | Önceki sürümle fark belgeli | **uygulanamaz** | Çekirdek sıfırdan yazıldı, fork değil. Bağımlılıkların lisans denetimi **yapılmadı**. |
+| G11 | Yeniden üretilebilir derleme | **kısmen geçti** | Aynı kaynaktan, temiz ve farklı hedef dizininde ikinci derleme: çekirdek ELF'i **birebir aynı** (SHA-256 `2c3b0225a86c63f719a4bfc206f17cd2f4befc54a3d6c02bc59fd62b018e683f`, 1 329 584 bayt). Kapsam: aynı makine, aynı yol, aynı derleyici. **Derleyici tarihe sabitli değil** (`channel = "nightly"`; kullanılan `rustc 1.102.0-nightly e25a27c33 2026-12-10`); başka bir makinede/zamanda aynı sonuç garanti değil. Önyükleme imajı (bootloader) ayrıca ölçülmedi. |
+| G12 | Güvenlik yamaları izlenir | **açık** | Süreç yok. 173 bağımlılık, kilitli (`Cargo.lock` izleniyor) ama güncelleme izleyen biri/süreci yok. |
+
+## Ölçüm sırasında bulunan ve düzeltilenler
+
+- **Analizör yanlış alarmı:** 53. portlu bir Tor rölesi DNS sanıldı. `pcap_analiz.py` artık akış TLS ile başlıyorsa DNS saymıyor.
+- **Hedef doğrulaması:** `role_dogrula.py` eklendi: yakalamadaki her TCP hedefini uzlaşıyla ve çekirdeğe sabit listeyle karşılaştırır.
+  İlk çalışmada 2 hedef uzlaşıda yok görünüyordu; bunların sabit listedeki kapalı yedekler olduğu kaynak ve yakalamadan doğrulandı
+  (bağlantı kurulamadı), tahminle kabul edilmedi.
+- **Önceki tuzaklar:** `grep` ile "1.1.1.1" aramasında noktalar joker olduğu için sahte eşleşme çıktı (`193.91.164.188`); tam eşleşmeyle 0 paket.
+- **Temizlik:** Doğrulanmamış röle listesiyle çalışan eski sınama kodu çekirdekten silindi.
+
+## Şartnamenin ölçmediği ama anonimliği doğrudan etkileyen açık konular
+
+1. **TLS parmak izi:** Çekirdeğin TLS ClientHello'su (rustls) gerçek Tor istemcisininkine benzemiyor; ağı izleyen taraf "Tor trafiği" olduğunu zaten bilir (relay IP'leri herkese açık), ama bu istemcinin *normal Tor kullanıcılarından ayırt edilebilir* olması anonimlik kümesini küçültür. **Ölçülmedi, giderilmedi.**
+2. **Giriş rölesi kalıcılığı (guard) yok:** her açılışta yeni giriş rölesi seçiliyor; Tor'un asıl tasarımında bu bir güvenlik özelliği. USB'de kalıcı durum tasarlanmadı.
+3. **Saat:** RTC güvenilmez; uzlaşı ±1 gün toleransla kabul ediliyor, en çok ~1 günlük imzalı uzlaşı yeniden oynatılabilir.
+4. **Yol seçimi basit:** yalnızca bant genişliğiyle orantılı; Tor'un konum ağırlıkları, aile kuralları, aynı-/16 dışındaki kısıtlar yok.
+5. **Devre yeniden kullanımı yok:** her `tor_baglan` yeni 3 atlamalı devre kurar (yalıtımlı ama yavaş), akış zaman aşımı yok.
+6. **Uygulama yok:** çekirdekte tarayıcı/uygulama yok; HTTPS için TLS'in Tor akışının üzerine taşınması gerekiyor (şu an yalnızca düz HTTP denendi). Kullanıcı bugün bununla internette gezinemez.
+7. **Kripto denetlenmemiş:** TLS ve RSA/Ed25519 için saf Rust paketleri; `rustls-rustcrypto 0.1.0-pre.0` ön sürüm. Zamanlama yan kanalları incelenmedi.
+8. **Savunma derinliği:** KPTI/SMEP/SMAP yok; çekirdek (ring 0) kodu çıkış filtresini atlayabilir. Filtre hatalı uygulamaya karşı korur, ele geçirilmiş çekirdeğe karşı değil.
+9. **Gerçek donanım:** gerçek ağ kartı sürücüsü (virtio-net dışında yok), USB klavye, IOAPIC/ACPI, gerçek donanımda zamanlayıcı ve rastgelelik kaynakları denenmedi. USB'den önyükleme yalnızca QEMU'da (OVMF) denendi.
+10. **Kapatma:** ACPI kapatma ve RAM silme yok; cihaz fişten çekilirse RAM'in kalıntıları (soğuk önyükleme saldırısı) silinmez.
+11. **Köprü/sansür:** Tor köprüleri (bridge) ve sansürlü ağ desteği yok.
+12. **Tek koşu:** G1/G2/G3 ölçümü tek bir tam koşuya dayanıyor; tekrarlanabilirlik için farklı zamanlarda daha çok koşu gerekir.
+
+## Genel hüküm
+
+Çekirdek, QEMU içinde gerçek Tor ağıyla çalışıyor: imzalı uzlaşıyı doğruluyor, 3 atlamalı devre kuruyor, çıkıştan gerçek istek yapıyor ve
+başka hiçbir yoldan paket çıkarmıyor. Bu, "anonimlik tabanının sağlam olması" yolunda ölçülebilir bir ilerlemedir. **Ancak şu an bir işletim
+sistemi değil, bir Tor istemcisi taşıyan araştırma çekirdeğidir; gerçek donanımda denenmedi, denetlenmedi, kullanıcıya dönük uygulaması yok.
+Gerçek bir anonimlik ihtiyacı için kullanılmamalıdır.**

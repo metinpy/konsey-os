@@ -1,39 +1,43 @@
 # KonseyOS çekirdeği (Rust)
 
-Sıfırdan yazılan x86_64 çekirdek. Çalıştırma: `./calistir.sh` (QEMU gerekir). Seri günlük: `seri.log`,
-sanal ağ kartının tüm trafiği: `ag.pcap`. Ağ sınaması için ana makinede `python3 sunucu_testi.py` çalışmalı.
+Sıfırdan yazılan x86_64 araştırma çekirdeği; amaç USB'den çalışan, Tor üzerinden anonim bir işletim sistemi. Çalıştırma: `./calistir.sh`
+(QEMU gerekir; gerçek internet erişimi ister). Seri günlük: `seri.log`, sanal ağ kartının tüm trafiği: `ag.pcap`.
+UEFI/USB denemesi: `./calistir_usb.sh`.
+
+**Bu bir araştırma çekirdeğidir: yalnızca QEMU'da denendi, denetlenmedi, kullanıcıya dönük uygulaması yok. Gerçek anonimlik ihtiyacı için kullanmayın.**
+Ayrıntılı ve dürüst ölçüm: **T7_RAPOR.md**.
 
 ## Durum
 
 | Aşama | İçerik | Durum |
 |-------|--------|-------|
 | 1 | Açılış, seri günlük, Türkçe ekran yazısı, panik işleyicisi | tamam |
-| 2 | GDT/TSS, IDT, istisnalar (çift hata ayrı yığında), 100 Hz zamanlayıcı, klavye | tamam |
-| 3 | Sayfa tablosu, kare ayırıcı, çekirdek yığını, serbest bırakılan belleği sıfırlayan ayırıcı | tamam |
-| 4a | Async görev yürütücüsü (işbirlikçi çoklu görev), async TCP arayüzü | tamam |
-| T0 | Güvenilir rastgelelik (RDSEED/RDRAND + virtio-rng, DRBG) ve 9 kripto bilinen-cevap sınaması; geçmezse ağ açılmaz | tamam (QEMU'da) |
-| 4b | Kullanıcı modu (ring 3), süreç başına adres uzayı, SYSCALL/SYSRET, ELF yükleyici (W^X), işaretçi doğrulama; 7 saldırı testi | tamam (QEMU'da; KPTI/SMEP/SMAP yok) |
-| USB | UEFI imajı (`./calistir_usb.sh`: OVMF + xHCI USB depolama), PIC/APIC sanal kablo köprüsü; **gerçek donanım eksikleri için GERCEK_DONANIM.md** | QEMU'da tamam, gerçek donanımda denenmedi |
-| 5 | PCI taraması, virtio-net sürücüsü (rastgele MAC), TCP/IP (smoltcp: DHCP, ARP, TCP) | tamam (QEMU'da) |
-| 6 | Tor istemcisi (T0–T7, bkz. TOR_YOLHARITASI.md) | yok; kripto/TLS kütüphaneleri çekirdekte derleniyor (yoklama) |
+| 2 | GDT/TSS, IDT, istisnalar, 100 Hz zamanlayıcı, klavye (ABD düzeni) | tamam |
+| 3 | Sayfa tablosu, kare ayırıcı, 32 MiB yığın, serbest bırakılan belleği sıfırlayan ayırıcı | tamam |
+| 4a | Async görev yürütücüsü, async TCP arayüzü | tamam |
+| 4b | Kullanıcı modu (ring 3), süreç başına adres uzayı, SYSCALL/SYSRET, ELF yükleyici (W^X); 7 saldırı testi | tamam (QEMU; KPTI/SMEP/SMAP yok) |
+| 5 | PCI, virtio-net (rastgele MAC), TCP/IP (smoltcp: DHCP, ARP, TCP) | tamam (QEMU) |
+| USB | UEFI imajı, PIC/APIC köprüsü; eksikler: GERCEK_DONANIM.md | QEMU'da tamam, gerçek donanımda denenmedi |
+| T0 | Rastgelelik (RDSEED/RDRAND + virtio-rng, DRBG) + 12 bilinen-cevap sınaması; geçmezse ağ açılmaz | tamam (QEMU) |
+| T1 | TLS 1.3 istemcisi (rustls), el sıkışma imzası doğrulanır | tamam (QEMU) |
+| T2 | Tor bağlantı protokolü, röle kimliği (RSA+Ed25519 zinciri) doğrulaması | tamam (QEMU) |
+| T3 | ntor, 3 atlamalı devre, katmanlı şifreleme, dizin akışı, SENDME | tamam (QEMU) |
+| T4 | Çekirdeğe sabitli 9 otorite; imzalı uzlaşı doğrulaması (5/9), röle seçimi | tamam (QEMU) |
+| T5 | `tor_baglan(host, port)`: çıkış rölesi üzerinden gerçek bağlantı, DNS çıkışta | tamam (QEMU; yalnız düz HTTP denendi) |
+| T6 | Çıkış filtresi: yalnızca ARP, DHCP ve onaylı Tor rölesi TCP'si ağa çıkar | tamam (QEMU) |
+| T7 | Şartnamenin yeniden ölçümü | tamam: T7_RAPOR.md |
 
-## Anonimlik (../anonimlik/SARTNAME.md)
+Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_DONANIM.md.
 
-| Madde | Bu çekirdekte durum |
-|-------|---------------------|
-| G1 trafik yalnızca Tor'a | **sağlanmıyor**: Tor yok, çekirdek tek bir ana makine sunucusuna düz TCP ile bağlanıyor (sınama) |
-| G3 yerel DNS yok | çekirdek hiç DNS sorgusu yapmıyor, DHCP'nin verdiği DNS sunucuları yok sayılıyor; yakalamada UDP/53 yok |
-| G4 rastgele MAC | **var**: her açılışta yeni, yerel yönetilen MAC; donanım MAC'i hiç kullanılmıyor (iki açılışta farklı MAC görüldü) |
-| G6 bellek silme | kısmen: çekirdek yığınında serbest bırakılan bellek sıfırlanıyor; fiziksel kareler kapanışta henüz silinmiyor |
-| diğerleri | sağlanmıyor / uygulanamaz henüz |
+## Anonimlik özeti (ayrıntı: T7_RAPOR.md)
 
-Çekirdek Tor olmadan **anonim değildir**; yukarıdaki ilk iki madde yalnızca "yerel sızıntı yapmıyor" demektir.
+QEMU'da ölçüldü: ağdan yalnızca Tor rölelerine TCP, DHCP ve ARP çıkıyor; DNS/ICMP/IPv6/NTP yok; doğrudan bağlantı denemeleri engelleniyor;
+MAC her açılışta rastgele. **Açık:** TLS parmak izi Tor istemcisine benzemiyor, giriş rölesi kalıcılığı yok, saat güvensiz, HTTPS/uygulama yok,
+kapanışta RAM silme yok, kripto kütüphaneleri denetlenmemiş, gerçek donanım denenmedi, ring-0 kod filtreyi atlayabilir.
 
 ## Bilinen sınırlar
 
-- Klavye şimdilik ABD düzeninde (Türkçe Q düzeni sonraki iş).
-- Ekran dolunca baştan başlıyor (kaydırma yok).
-- Yalnızca BIOS önyükleme, yalnızca QEMU'da denendi; gerçek donanımda denenmedi.
-- virtio-net yalnızca eski (legacy) G/Ç arayüzüyle ve yoklama ile çalışıyor; kesme tabanlı alım yok.
-- TCP sınamasından sonra bağlantı düzgün kapatılmıyor (sunucu tarafı FIN yeniden gönderimi görülüyor).
-- RDRAND yoksa rastgelelik TSC zamanlamasına düşüyor (zayıf; yalnızca MAC/port gizleme için).
+- Klavye ABD düzeninde (Türkçe Q düzeni sonraki iş); ekran dolunca baştan başlıyor (kaydırma yok).
+- virtio-net yalnızca eski (legacy) G/Ç arayüzüyle ve yoklama ile çalışıyor; gerçek ağ kartı/Wi-Fi sürücüsü yok.
+- Derleyici tarihe sabitli değil (`nightly`); tekrarlanabilir derleme yalnızca aynı derleyici sürümüyle doğrulandı.
+- Güvenlik denetimi yapılmadı.

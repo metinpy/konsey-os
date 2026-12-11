@@ -289,12 +289,15 @@ async fn ag_sinamasi() {
         if gonderilen as u64 == dusen { " (hepsi)" } else { "  <-- BAŞARISIZ" }
     );
     // 2) uygulama yolundan izinsiz doğrudan TCP: SYN'ler düşer, bağlantı kurulamaz
-    match tcpip::baglan([10, 0, 2, 2], 7777).await {
-        Ok(a) => {
-            yazdirln!("[görev C] BAŞARISIZ: izinsiz doğrudan TCP bağlantısı kuruldu!");
-            a.kapat().await;
+    for hedef in [[10u8, 0, 2, 2], [1, 1, 1, 1]] {
+        let port = if hedef[0] == 1 { 443 } else { 7777 };
+        match tcpip::baglan(hedef, port).await {
+            Ok(a) => {
+                yazdirln!("[görev C] BAŞARISIZ: izinsiz doğrudan TCP bağlantısı kuruldu! {:?}:{}", hedef, port);
+                a.kapat().await;
+            }
+            Err(e) => yazdirln!("[görev C] G2: doğrudan TCP {}.{}.{}.{}:{} ENGELLENDİ (beklenen): {:?}", hedef[0], hedef[1], hedef[2], hedef[3], port, e),
         }
-        Err(e) => yazdirln!("[görev C] izinsiz doğrudan TCP ENGELLENDİ (beklenen): {:?}", e),
     }
     yazdirln!(
         "[görev C] filtre özeti: geçen {} çerçeve, düşen {} ({})",
