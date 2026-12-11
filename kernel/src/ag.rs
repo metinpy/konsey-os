@@ -59,6 +59,11 @@ pub struct VirtioAg {
     pub donanim_mac: [u8; 6],
 }
 
+// Güvenlik: çekirdek tek işlemcili ve işbirlikçi çalışır; aygıta yalnızca ağ yığınının kilidi altında,
+// kesme işleyicilerinden bağımsız olarak erişilir. Ham işaretçiler bu yüzden iş parçacıkları arası
+// taşınabilir sayılır. Çok işlemcili (SMP) desteğe geçilirse bu varsayım yeniden gözden geçirilmeli.
+unsafe impl Send for VirtioAg {}
+
 fn yukari_yuvarla(x: usize, kat: usize) -> usize {
     (x + kat - 1) / kat * kat
 }

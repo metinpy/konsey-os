@@ -2,6 +2,8 @@
 //! Aşama 1: açılış, seri günlük, Türkçe ekran yazısı, panik işleyicisi.
 //! Aşama 2: GDT/IDT, istisnalar, 100 Hz zamanlayıcı, klavye.
 //! Aşama 3: sayfa tablosu, kare ayırıcı, çekirdek yığını; serbest bırakılan bellek sıfırlanır.
+//! Aşama 4a: async görev yürütücüsü (işbirlikçi çoklu görev).
+//! Aşama 5: PCI, virtio-net (rastgele MAC), TCP/IP (smoltcp), async TCP arayüzü.
 #![no_std]
 #![no_main]
 #![feature(abi_x86_interrupt)]
@@ -14,7 +16,6 @@ use bootloader_api::{
 };
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
-use core::sync::atomic::Ordering;
 use x86_64::VirtAddr;
 
 /// Yalnızca seri porta yazar (kesme işleyicilerinde güvenlidir; ekran kilidine dokunmaz).
@@ -40,16 +41,17 @@ macro_rules! yazdirln {
 mod ag;
 mod bellek;
 mod ekran;
+mod gdt;
+mod gorev;
+mod kesme;
 mod pci;
 mod rastgele;
-mod tcpip;
-mod gdt;
-mod kesme;
 mod seri;
+mod tcpip;
 
 pub fn _yazdir(args: fmt::Arguments) {
     let _ = seri::Seri.write_fmt(args);
-    // Ekran kilidi alınırken kesmeler kapatılır; işleyiciler zaten ekrana yazmıyor ama ileride yazabilir.
+    // Ekran kilidi alınırken kesmeler kapatılır (kilitlenmeyi önlemek için).
     x86_64::instructions::interrupts::without_interrupts(|| {
         if let Some(e) = ekran::EKRAN.lock().as_mut() {
             let _ = e.write_fmt(args);
@@ -59,8 +61,8 @@ pub fn _yazdir(args: fmt::Arguments) {
 
 const AYAR: BootloaderConfig = {
     let mut c = BootloaderConfig::new_default();
-    c.kernel_stack_size = 128 * 1024;
-    // Tüm fiziksel belleği sanal adres uzayına eşle (sayfa tablosuna erişmek için gerekli).
+    c.kernel_stack_size = 256 * 1024;
+    // Tüm fiziksel belleği sanal adres uzayına eşle (sayfa tablosuna ve DMA tamponlarına erişmek için).
     c.mappings.physical_memory = Some(Mapping::Dynamic);
     c
 };
@@ -70,31 +72,29 @@ entry_point!(cekirdek_ana, config = &AYAR);
 fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     seri::baslat();
 
-    // Çerçeve tamponu 'static olarak alınır; bilgi'nin ayrı alanları (bellek haritası vb.) kullanılabilir kalır.
     if let Some(fb) = bilgi.framebuffer.as_mut() {
         *ekran::EKRAN.lock() = Some(ekran::Ekran::yeni(fb));
     }
 
-    yazdirln!("KonseyOS çekirdeği v0.3");
+    yazdirln!("KonseyOS çekirdeği v0.4");
     yazdirln!("=======================");
     yazdirln!();
 
     // ---- Aşama 2: istisnalar ve kesmeler
     gdt::baslat();
     kesme::baslat();
-    x86_64::instructions::interrupts::int3(); // yazılım kesmesi: işleyici seri porta yazar, devam ederiz
+    x86_64::instructions::interrupts::int3();
     yazdirln!("[tamam] GDT/IDT yüklendi, breakpoint istisnası işlendi");
     kesme::kesmeleri_ac();
     yazdirln!("[tamam] Zamanlayıcı {} Hz, klavye kesmesi açık", kesme::PIT_HZ);
 
     // ---- Aşama 3: bellek
     let bolgeler: &'static MemoryRegions = &bilgi.memory_regions;
-    let mut kullanilabilir: u64 = 0;
-    for b in bolgeler.iter() {
-        if b.kind == MemoryRegionKind::Usable {
-            kullanilabilir += b.end - b.start;
-        }
-    }
+    let kullanilabilir: u64 = bolgeler
+        .iter()
+        .filter(|b| b.kind == MemoryRegionKind::Usable)
+        .map(|b| b.end - b.start)
+        .sum();
     yazdirln!("[tamam] Kullanılabilir bellek: {} MiB", kullanilabilir / (1024 * 1024));
 
     let ofset = VirtAddr::new(
@@ -117,42 +117,82 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     yazdirln!("[tamam] Box={}  Vec={:?}  String={}", *kutu + 1, sayilar, metin);
     drop((kutu, sayilar, metin));
 
-    let sifirlandi = sifirlama_testi();
     yazdirln!(
         "[{}] Serbest bırakılan bellek sıfırlanıyor (SARTNAME G6)",
-        if sifirlandi { "tamam" } else { "BAŞARISIZ" }
+        if sifirlama_testi() { "tamam" } else { "BAŞARISIZ" }
     );
 
-    // ---- Aşama 5: ağ
-    yazdirln!();
-    yazdirln!("Ağ aygıtı aranıyor (PCI)...");
+    // ---- Aşama 5: ağ aygıtı
     match ag::VirtioAg::baslat(&mut ayirici, ofset) {
-        Some(mut aygit) => {
-            yazdirln!("[tamam] virtio-net bulundu");
-            yazdirln!("  donanım MAC {:02x?} KULLANILMIYOR", aygit.donanim_mac);
-            yazdirln!("  rastgele MAC {:02x?} (SARTNAME G4)", aygit.mac);
-            let tamam = tcpip::dene(&mut aygit, [10, 0, 2, 2], 7777);
-            yazdirln!("[{}] TCP/IP sınaması", if tamam { "tamam" } else { "BAŞARISIZ" });
+        Some(aygit) => {
+            yazdirln!("[tamam] virtio-net bulundu; donanım MAC kullanılmıyor, rastgele MAC: {:02x?}", aygit.mac);
+            tcpip::kur(aygit);
         }
         None => yazdirln!("[uyarı] virtio-net aygıtı bulunamadı"),
     }
 
+    // ---- Aşama 4a: görevler
     yazdirln!();
-    yazdirln!("Klavyeden yazın (şimdilik ABD düzeni). 5 saniyede bir sayaç görünür.");
-    yazdirln!();
+    yazdirln!("Görevler başlatılıyor (işbirlikçi çoklu görev)...");
+    gorev::baslat(kalp_atisi());
+    gorev::baslat(klavye_gorevi());
+    gorev::baslat(ag_sinamasi());
+    gorev::calistir()
+}
 
-    let mut son_gosterilen = 0;
+/// Görev A: düzenli çalıştığını gösterir (ağ görevi beklerken de ilerlediğini kanıtlar).
+async fn kalp_atisi() {
+    for n in 1..=6 {
+        gorev::uyku_ms(1000).await;
+        yazdirln!("[görev A] kalp atışı {} (t={} ms)", n, gorev::simdi_ms());
+    }
+}
+
+/// Görev B: klavyeden gelen tuşları ekrana yazar.
+async fn klavye_gorevi() {
     loop {
-        x86_64::instructions::hlt();
         while let Some(c) = kesme::tus_oku() {
             yazdir!("{}", c);
         }
-        let saniye = kesme::TIKLAR.load(Ordering::Relaxed) / kesme::PIT_HZ;
-        if saniye != son_gosterilen && saniye % 5 == 0 {
-            son_gosterilen = saniye;
-            yazdirln!("\n[çalışma süresi: {} sn]", saniye);
+        gorev::sira_ver().await;
+    }
+}
+
+/// Görev C: DHCP ile adres al, ana makinedeki sunucuya bağlan, veri alışverişi yap, bağlantıyı kapat.
+async fn ag_sinamasi() {
+    match tcpip::adres_bekle(15_000).await {
+        Ok(a) => yazdirln!("[görev C] DHCP adresi: {}", a),
+        Err(e) => {
+            yazdirln!("[görev C] adres alınamadı: {:?}", e);
+            return;
         }
     }
+    let mut akis = match tcpip::baglan([10, 0, 2, 2], 7777).await {
+        Ok(a) => a,
+        Err(e) => {
+            yazdirln!("[görev C] bağlantı kurulamadı: {:?}", e);
+            return;
+        }
+    };
+    yazdirln!("[görev C] TCP bağlantısı kuruldu");
+    if akis.yaz_hepsi("merhaba KonseyOS çekirdeği\n".as_bytes()).await.is_err() {
+        yazdirln!("[görev C] gönderme hatası");
+        return;
+    }
+    let mut tampon = [0u8; 256];
+    let mut toplam = Vec::new();
+    loop {
+        match akis.oku(&mut tampon).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => toplam.extend_from_slice(&tampon[..n]),
+        }
+    }
+    match core::str::from_utf8(&toplam) {
+        Ok(m) => yazdirln!("[görev C] yanıt: {}", m.trim_end()),
+        Err(_) => yazdirln!("[görev C] yanıt: {} bayt", toplam.len()),
+    }
+    akis.kapat().await;
+    yazdirln!("[görev C] bağlantı kapatıldı; ağ sınaması tamam");
 }
 
 /// Bir bloğu 0xAA ile doldurup serbest bırakır, sonra aynı adresi okur: ayırıcının bağlı-liste
@@ -162,8 +202,7 @@ fn sifirlama_testi() -> bool {
     v.resize(256, 0xAA);
     let isaretci = v.as_ptr();
     drop(v);
-    // Serbest bırakılmış belleği okumak normalde yasaktır; bu bilinçli bir çekirdek öz-sınamasıdır
-    // (yığın eşlenmiş durumda kalır, yalnızca ayırıcı davranışı doğrulanır).
+    // Serbest bırakılmış belleği okumak normalde yasaktır; bu bilinçli bir çekirdek öz-sınamasıdır.
     (16..256).all(|i| unsafe { core::ptr::read_volatile(isaretci.add(i)) } == 0)
 }
 
