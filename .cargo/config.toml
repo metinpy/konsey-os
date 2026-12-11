@@ -1,0 +1,4 @@
+# Çekirdek hedefinde getrandom kütüphanesi, rastgeleliği çekirdeğin kendi DRBG'sinden (kernel/src/rng.rs)
+# alır: `__getrandom_v03_custom` işlevi orada tanımlı. Yalnızca bu hedefe uygulanır (konak araçlarına değil).
+[target.x86_64-unknown-none]
+rustflags = ["--cfg", "getrandom_backend=\"custom\""]

@@ -312,6 +312,19 @@ pub fn doldur(tampon: &mut [u8]) {
     d.uretilen += tampon.len() as u64;
 }
 
+/// `getrandom` kütüphanesinin özel arka ucu: rustls/RustCrypto gibi bağımlılıklar rastgeleliği buradan alır.
+/// Güvenlik: DRBG hazır değilse `doldur` PANİK eder; böylece zayıf/sıfır rastgelelikle sessizce
+/// anahtar üretilmez (başarısızlık anonimliği düşürmez).
+///
+/// # Güvenlik
+/// `dest`, `len` bayt yazılabilir geçerli belleği göstermelidir (getrandom bunu garanti eder).
+#[no_mangle]
+pub unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Result<(), getrandom::Error> {
+    let tampon = core::slice::from_raw_parts_mut(dest, len);
+    doldur(tampon);
+    Ok(())
+}
+
 pub fn u64() -> u64 {
     let mut b = [0u8; 8];
     doldur(&mut b);

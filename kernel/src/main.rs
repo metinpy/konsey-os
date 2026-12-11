@@ -51,6 +51,7 @@ mod pci;
 mod rng;
 mod seri;
 mod tcpip;
+mod tls;
 
 pub fn _yazdir(args: fmt::Arguments) {
     let _ = seri::Seri.write_fmt(args);
@@ -236,6 +237,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     gorev::baslat(klavye_gorevi());
     if ag_acik {
         gorev::baslat(ag_sinamasi());
+        gorev::baslat(tls_sinamasi());
     }
     gorev::calistir()
 }
@@ -293,6 +295,47 @@ async fn ag_sinamasi() {
     }
     akis.kapat().await;
     yazdirln!("[görev C] bağlantı kapatıldı; ağ sınaması tamam");
+}
+
+/// GELİŞTİRME SINAMASI (T1): gerçek Tor rölelerine TLS el sıkışması. Bu adresler yerel Tor önbelleğinden
+/// (role_sec.py) alınmış, DOĞRULANMAMIŞ sınama röleleridir. Güvenilir röle listesi DEĞİLDİR (bkz. T4).
+const SINAMA_ROLELERI: [([u8; 4], u16); 5] = [
+    ([96, 9, 98, 148], 443),
+    ([64, 65, 62, 145], 443),
+    ([31, 207, 35, 64], 443),
+    ([185, 103, 110, 237], 443),
+    ([192, 42, 116, 65], 443),
+];
+
+/// Görev D: bir Tor rölesiyle TLS el sıkışması yapar (ilk başarılıda durur).
+async fn tls_sinamasi() {
+    if tcpip::adres_bekle(20_000).await.is_err() {
+        return;
+    }
+    for (ip, port) in SINAMA_ROLELERI {
+        yazdirln!("[görev D] röle {}.{}.{}.{}:{} için TLS deneniyor...", ip[0], ip[1], ip[2], ip[3], port);
+        let akis = match tcpip::baglan(ip, port).await {
+            Ok(a) => a,
+            Err(e) => {
+                yazdirln!("[görev D]   TCP kurulamadı: {:?}", e);
+                continue;
+            }
+        };
+        match tls::baglan(akis).await {
+            Ok(t) => {
+                let sertifika = tls::son_sertifika().map(|s| s.len()).unwrap_or(0);
+                yazdirln!(
+                    "[görev D] TLS el sıkışması TAMAM: {} ; röle uç sertifikası {} bayt; imza doğrulandı",
+                    tls::son_surum(),
+                    sertifika
+                );
+                t.kapat().await;
+                return;
+            }
+            Err(e) => yazdirln!("[görev D]   TLS hatası: {:?}", e),
+        }
+    }
+    yazdirln!("[görev D] HİÇBİR röleyle TLS el sıkışması tamamlanamadı");
 }
 
 /// Bir bloğu 0xAA ile doldurup serbest bırakır, sonra aynı adresi okur: ayırıcının bağlı-liste

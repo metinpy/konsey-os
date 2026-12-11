@@ -7,6 +7,7 @@ edition = "2021"
 aes = { version = "0.9.4", default-features = false }
 bootloader_api = "0.11.17"
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc"] }
+getrandom = { version = "0.4.4", default-features = false }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
 linked_list_allocator = "0.10.6"
@@ -15,6 +16,9 @@ pc-keyboard = "0.9.0"
 pic8259 = "0.11.0"
 rand_chacha = { version = "0.10.0", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"] }
+rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["alloc", "tls12"] }
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 smoltcp = { version = "0.14.0", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-dhcpv4", "socket-icmp"] }
