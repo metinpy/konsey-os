@@ -1,0 +1,9 @@
+[package]
+name = "kernel"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bootloader_api = "0.11.17"
+noto-sans-mono-bitmap = { version = "0.4.0", default-features = false, features = ["regular", "size_16", "unicode-basic-latin", "unicode-latin-1-supplement", "unicode-latin-extended-a"] }
+spin = "0.12.3"
