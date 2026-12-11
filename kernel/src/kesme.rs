@@ -9,6 +9,7 @@ use spin::{LazyLock as Lazy, Mutex};
 use x86_64::instructions::interrupts;
 use x86_64::instructions::port::Port;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
+use x86_64::PrivilegeLevel;
 
 pub const PIC1_OFSET: u8 = 32;
 pub const PIC2_OFSET: u8 = PIC1_OFSET + 8;
@@ -27,6 +28,8 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     }
     idt.page_fault.set_handler_fn(sayfa_hatasi);
     idt.general_protection_fault.set_handler_fn(genel_koruma_hatasi);
+    idt.invalid_opcode.set_handler_fn(gecersiz_komut);
+    idt.divide_error.set_handler_fn(sifira_bolme);
     idt[ZAMANLAYICI].set_handler_fn(zamanlayici);
     idt[KLAVYE].set_handler_fn(klavye);
     idt
@@ -59,13 +62,45 @@ extern "x86-interrupt" fn cift_hata(cerceve: InterruptStackFrame, _hata: u64) ->
     panic!("ÇİFT HATA\n{:#?}", cerceve);
 }
 
+/// İstisna ring 3'ten (kullanıcı sürecinden) mi geldi?
+fn kullanicidan(c: &InterruptStackFrame) -> bool {
+    c.code_segment.rpl() == PrivilegeLevel::Ring3
+}
+
 extern "x86-interrupt" fn genel_koruma_hatasi(cerceve: InterruptStackFrame, hata: u64) {
+    if kullanicidan(&cerceve) {
+        crate::kullanici::ihlal_gunlugu(13, format_args!("genel koruma hatası (kod {}), rip={:?}", hata, cerceve.instruction_pointer));
+        crate::kullanici::ihlal(13);
+    }
     panic!("GENEL KORUMA HATASI (kod {})\n{:#?}", hata, cerceve);
 }
 
 extern "x86-interrupt" fn sayfa_hatasi(cerceve: InterruptStackFrame, hata: PageFaultErrorCode) {
     use x86_64::registers::control::Cr2;
+    if kullanicidan(&cerceve) {
+        crate::kullanici::ihlal_gunlugu(
+            14,
+            format_args!("sayfa hatası adres={:?} neden={:?} rip={:?}", Cr2::read(), hata, cerceve.instruction_pointer),
+        );
+        crate::kullanici::ihlal(14);
+    }
     panic!("SAYFA HATASI adres={:?} neden={:?}\n{:#?}", Cr2::read(), hata, cerceve);
+}
+
+extern "x86-interrupt" fn gecersiz_komut(cerceve: InterruptStackFrame) {
+    if kullanicidan(&cerceve) {
+        crate::kullanici::ihlal_gunlugu(6, format_args!("geçersiz komut, rip={:?}", cerceve.instruction_pointer));
+        crate::kullanici::ihlal(6);
+    }
+    panic!("GEÇERSİZ KOMUT\n{:#?}", cerceve);
+}
+
+extern "x86-interrupt" fn sifira_bolme(cerceve: InterruptStackFrame) {
+    if kullanicidan(&cerceve) {
+        crate::kullanici::ihlal_gunlugu(0, format_args!("sıfıra bölme, rip={:?}", cerceve.instruction_pointer));
+        crate::kullanici::ihlal(0);
+    }
+    panic!("SIFIRA BÖLME\n{:#?}", cerceve);
 }
 
 // ---- donanım kesmeleri

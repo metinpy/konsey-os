@@ -1,0 +1,439 @@
+//! Kullanıcı modu (ring 3), süreçler ve sistem çağrıları (SARTNAME: tek çıkış yolu ilkesi için temel).
+//!
+//! Tasarım:
+//! - Her süreç KENDİ 4. düzey (L4) sayfa tablosunu alır. Çekirdeğin L4 girdileri kopyalanır (çekirdek
+//!   her adres uzayında erişilebilir ama yalnızca ring 0'dan: sayfalarda USER biti yoktur). Kullanıcı
+//!   belleği yalnızca L4[511] altındadır (0xFFFF_FFFF_8000_0000 ...) ve süreçler arasında paylaşılmaz.
+//! - Çekirdek, kullanıcının verdiği işaretçileri kullanmadan önce kullanıcı sayfa tablosunda gezip
+//!   doğrular (USER, gerekirse WRITABLE bitleri); aksi hâlde çekirdek hatası/bilgi sızıntısı olurdu.
+//! - Süreç çıkınca ya da ihlal edince (kötü erişim, yasak komut) çekirdek ayakta kalır; sürecin TÜM
+//!   fiziksel kareleri (veri, yığın, sayfa tabloları) sıfırlanır (SARTNAME G6).
+//!
+//! SINIRLAR (dürüst): tek süreç, işbirlikçi; zamanlayıcı yok. Çekirdek eşlemeleri kullanıcı tablolarında da
+//! bulunur ve KPTI (Meltdown önlemi) YOKTUR: Meltdown'a açık işlemcilerde bu izolasyon yan kanalla delinebilir.
+//! SMEP/SMAP etkinleştirilmedi. Gerçek donanımda denenmedi.
+use crate::bellek::KareAyirici;
+use crate::{gdt, gorev, rng, seri_yazdirln, yazdirln};
+use alloc::vec::Vec;
+use core::arch::global_asm;
+use spin::Mutex;
+use x86_64::instructions::interrupts;
+use x86_64::registers::control::{Cr3, Cr3Flags, Efer, EferFlags};
+use x86_64::registers::model_specific::{LStar, SFMask, Star};
+use x86_64::registers::rflags::RFlags;
+use x86_64::structures::paging::mapper::MapToError;
+use x86_64::structures::paging::{
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB, Translate,
+};
+use x86_64::structures::paging::mapper::TranslateResult;
+use x86_64::{PhysAddr, VirtAddr};
+
+pub const KULLANICI_BASI: u64 = 0xFFFF_FFFF_8000_0000;
+pub const KULLANICI_SONU: u64 = 0xFFFF_FFFF_C000_0000;
+const KULLANICI_L4: usize = 511;
+const YIGIN_SAYFA: u64 = 16; // 64 KiB kullanıcı yığını
+const YIGIN_USTU: u64 = KULLANICI_SONU - 0x10_0000; // yığının en üst adresi (dışlayıcı)
+
+/// `cekirdege_don`'a verilen ihlal kodlarının tabanı: 0x1_0000_0000 + istisna vektörü
+pub const IHLAL_TABANI: u64 = 0x1_0000_0000;
+
+// asm tarafından kullanılan genel durum (tek işlemci; kesmeler SYSCALL girişinde kapalıdır)
+static mut KULLANICI_RSP: u64 = 0;
+static mut CEKIRDEK_RSP: u64 = 0;
+static mut GERI_RSP: u64 = 0;
+
+global_asm!(
+    r#"
+.global konsey_syscall_giris
+konsey_syscall_giris:
+    mov [rip + {kul_rsp}], rsp
+    mov rsp, [rip + {cek_rsp}]
+    push rcx
+    push r11
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r9, r8
+    mov r8, r10
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, rax
+    call {isleyici}
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    pop r11
+    pop rcx
+    # çekirdek verisinin kullanıcıya sızmaması için bağımsız yazmaçları temizle (rax dönüş değeri)
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    mov rsp, [rip + {kul_rsp}]
+    sysretq
+
+.global konsey_kullaniciya_gec
+konsey_kullaniciya_gec:
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip + {geri_rsp}], rsp
+    mov r8, rdx
+    push 0x1b
+    push rsi
+    push 0x202
+    push 0x23
+    push rdi
+    mov rdi, r8
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
+.global konsey_cekirdege_don
+konsey_cekirdege_don:
+    mov rsp, [rip + {geri_rsp}]
+    mov rax, rdi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+"#,
+    kul_rsp = sym KULLANICI_RSP,
+    cek_rsp = sym CEKIRDEK_RSP,
+    geri_rsp = sym GERI_RSP,
+    isleyici = sym sistem_cagrisi,
+);
+
+extern "C" {
+    fn konsey_syscall_giris();
+    fn konsey_kullaniciya_gec(giris: u64, yigin: u64, arguman: u64) -> u64;
+    fn konsey_cekirdege_don(kod: u64) -> !;
+}
+
+struct Aktif {
+    tablo: OffsetPageTable<'static>,
+}
+// Güvenlik: tek işlemcili çekirdek; yalnızca sistem çağrısı/süreç kodu bu kilidi kısa süre tutar.
+unsafe impl Send for Aktif {}
+static AKTIF: Mutex<Option<Aktif>> = Mutex::new(None);
+static CEKIRDEK_CR3: Mutex<Option<PhysFrame>> = Mutex::new(None);
+
+/// SYSCALL/SYSRET'i etkinleştirir. Çekirdek L4 tablosunu hatırlar.
+pub fn baslat() {
+    let s = gdt::secimler();
+    unsafe {
+        Efer::update(|f| f.insert(EferFlags::SYSTEM_CALL_EXTENSIONS));
+        Star::write(s.kullanici_kod, s.kullanici_veri, s.kod, s.veri).expect("STAR yazılamadı");
+        LStar::write(VirtAddr::new(konsey_syscall_giris as usize as u64));
+        // SYSCALL girişinde kesmeler, yön bayrağı ve tuzak bayrağı kapatılır
+        SFMask::write(RFlags::INTERRUPT_FLAG | RFlags::DIRECTION_FLAG | RFlags::TRAP_FLAG);
+        CEKIRDEK_RSP = gdt::ring0_yigin_ustu() & !0xF;
+    }
+    *CEKIRDEK_CR3.lock() = Some(Cr3::read().0);
+}
+
+// ---------------------------------------------------------------- süreç oluşturma
+
+/// Tahsis ettiği her kareyi sıfırlayıp kaydeden kare ayırıcı sarmalayıcısı.
+struct Kayitci<'a> {
+    ic: &'a mut KareAyirici,
+    ofset: VirtAddr,
+    kareler: Vec<PhysFrame>,
+}
+
+unsafe impl FrameAllocator<Size4KiB> for Kayitci<'_> {
+    fn allocate_frame(&mut self) -> Option<PhysFrame> {
+        let k = self.ic.allocate_frame()?;
+        sifirla(self.ofset, k);
+        self.kareler.push(k);
+        Some(k)
+    }
+}
+
+fn sifirla(ofset: VirtAddr, kare: PhysFrame) {
+    let p = (ofset + kare.start_address().as_u64()).as_mut_ptr::<u8>();
+    for i in 0..4096 {
+        unsafe { core::ptr::write_volatile(p.add(i), 0) };
+    }
+}
+
+#[derive(Debug)]
+pub enum Hata {
+    GecersizElf(&'static str),
+    BellekYetersiz,
+    HaritalamaHatasi,
+}
+
+fn oku_u16(b: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
+}
+fn oku_u32(b: &[u8], o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+}
+fn oku_u64(b: &[u8], o: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(o..o + 8)?.try_into().ok()?))
+}
+
+fn sayfa_esle(
+    tablo: &mut OffsetPageTable<'static>,
+    kayitci: &mut Kayitci,
+    sanal: u64,
+    bayraklar: PageTableFlags,
+) -> Result<PhysFrame, Hata> {
+    let kare = kayitci.allocate_frame().ok_or(Hata::BellekYetersiz)?;
+    let sayfa = Page::<Size4KiB>::containing_address(VirtAddr::new(sanal));
+    // Ara tablolara da USER biti gerekir
+    let ust = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
+    unsafe {
+        tablo
+            .map_to_with_table_flags(sayfa, kare, bayraklar, ust, kayitci)
+            .map_err(|e: MapToError<Size4KiB>| {
+                let _ = e;
+                Hata::HaritalamaHatasi
+            })?
+            .ignore();
+    }
+    Ok(kare)
+}
+
+/// ELF64 (x86-64, statik) yükler: PT_LOAD bölümlerini kullanıcı alanına eşler. W^X zorunlu.
+fn elf_yukle(elf: &[u8], tablo: &mut OffsetPageTable<'static>, kayitci: &mut Kayitci) -> Result<u64, Hata> {
+    if elf.get(0..4) != Some(b"\x7fELF") || elf.get(4) != Some(&2) || elf.get(5) != Some(&1) {
+        return Err(Hata::GecersizElf("ELF64 küçük-endian değil"));
+    }
+    if oku_u16(elf, 18) != Some(62) {
+        return Err(Hata::GecersizElf("x86-64 değil"));
+    }
+    let giris = oku_u64(elf, 24).ok_or(Hata::GecersizElf("başlık"))?;
+    let ph_ofs = oku_u64(elf, 32).ok_or(Hata::GecersizElf("başlık"))? as usize;
+    let ph_boyut = oku_u16(elf, 54).ok_or(Hata::GecersizElf("başlık"))? as usize;
+    let ph_say = oku_u16(elf, 56).ok_or(Hata::GecersizElf("başlık"))? as usize;
+    if ph_boyut < 56 || ph_say == 0 || ph_say > 16 {
+        return Err(Hata::GecersizElf("program başlıkları"));
+    }
+    if !(KULLANICI_BASI..KULLANICI_SONU).contains(&giris) {
+        return Err(Hata::GecersizElf("giriş noktası kullanıcı alanı dışında"));
+    }
+    for i in 0..ph_say {
+        let p = ph_ofs + i * ph_boyut;
+        if oku_u32(elf, p) != Some(1) {
+            continue; // yalnızca PT_LOAD
+        }
+        let bayrak = oku_u32(elf, p + 4).ok_or(Hata::GecersizElf("bölüm"))?;
+        let dosya_ofs = oku_u64(elf, p + 8).ok_or(Hata::GecersizElf("bölüm"))? as usize;
+        let sanal = oku_u64(elf, p + 16).ok_or(Hata::GecersizElf("bölüm"))?;
+        let dosya_boyut = oku_u64(elf, p + 32).ok_or(Hata::GecersizElf("bölüm"))? as usize;
+        let bellek_boyut = oku_u64(elf, p + 40).ok_or(Hata::GecersizElf("bölüm"))?;
+        let son = sanal.checked_add(bellek_boyut).ok_or(Hata::GecersizElf("taşma"))?;
+        if sanal < KULLANICI_BASI || son > YIGIN_USTU - YIGIN_SAYFA * 4096 - 0x1000 || dosya_boyut as u64 > bellek_boyut {
+            return Err(Hata::GecersizElf("bölüm kullanıcı alanı dışında"));
+        }
+        let yazilabilir = bayrak & 2 != 0;
+        let calistirilabilir = bayrak & 1 != 0;
+        if yazilabilir && calistirilabilir {
+            return Err(Hata::GecersizElf("W^X ihlali: hem yazılabilir hem çalıştırılabilir"));
+        }
+        let mut bayraklar = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+        if yazilabilir {
+            bayraklar |= PageTableFlags::WRITABLE;
+        }
+        if !calistirilabilir {
+            bayraklar |= PageTableFlags::NO_EXECUTE;
+        }
+        let ilk_sayfa = sanal & !0xFFF;
+        let mut adres = ilk_sayfa;
+        while adres < son {
+            // Bağlayıcı bazı segmentleri aynı sayfaya yerleştirebilir (örn. kod + salt okunur veri).
+            // Sayfa zaten eşlenmişse çerçevesini yeniden kullan; ancak yazılabilir bir segment bir sayfayı
+            // başka bir segmentle paylaşamaz (W^X'i korumak için).
+            let sayfa = Page::<Size4KiB>::containing_address(VirtAddr::new(adres));
+            let kare = match tablo.translate_page(sayfa) {
+                Ok(k) => {
+                    if yazilabilir {
+                        return Err(Hata::GecersizElf("yazılabilir segment sayfa paylaşıyor"));
+                    }
+                    k
+                }
+                Err(_) => sayfa_esle(tablo, kayitci, adres, bayraklar)?,
+            };
+            // bu sayfaya düşen dosya baytlarını kopyala
+            let hedef = (kayitci.ofset + kare.start_address().as_u64()).as_mut_ptr::<u8>();
+            for ofs in 0..4096u64 {
+                let a = adres + ofs;
+                if a >= sanal && a < sanal + dosya_boyut as u64 {
+                    let b = *elf.get(dosya_ofs + (a - sanal) as usize).ok_or(Hata::GecersizElf("dosya sonu"))?;
+                    unsafe { *hedef.add(ofs as usize) = b };
+                }
+            }
+            adres += 4096;
+        }
+    }
+    Ok(giris)
+}
+
+#[derive(Debug)]
+pub enum Sonuc {
+    /// Süreç `cikis(kod)` çağırdı.
+    Cikti(u64),
+    /// Süreç yasak bir şey yaptı (istisna vektörü) ve çekirdek tarafından sonlandırıldı.
+    Ihlal(u64),
+}
+
+/// ELF programını kendi adres uzayında çalıştırır; süreç bitene (ya da sonlandırılana) kadar döner.
+pub fn calistir(elf: &[u8], arguman: u64, ayirici: &mut KareAyirici, ofset: VirtAddr) -> Result<Sonuc, Hata> {
+    let mut kayitci = Kayitci { ic: ayirici, ofset, kareler: Vec::new() };
+
+    // Yeni L4: çekirdek girdilerini kopyala, kullanıcı girdisini boş bırak
+    let l4_kare = kayitci.allocate_frame().ok_or(Hata::BellekYetersiz)?;
+    let yeni: &'static mut PageTable = unsafe { &mut *(ofset + l4_kare.start_address().as_u64()).as_mut_ptr() };
+    let cek = CEKIRDEK_CR3.lock().expect("kullanici::baslat çağrılmadı");
+    let mevcut: &PageTable = unsafe { &*(ofset + cek.start_address().as_u64()).as_ptr() };
+    for i in 0..512 {
+        if i != KULLANICI_L4 {
+            yeni[i] = mevcut[i].clone();
+        }
+    }
+    let mut tablo = unsafe { OffsetPageTable::new(yeni, ofset) };
+
+    let giris = elf_yukle(elf, &mut tablo, &mut kayitci)?;
+    // yığın (alt sayfa korumasız bırakılır: taşma sayfa hatası verir)
+    let yigin_tabani = YIGIN_USTU - YIGIN_SAYFA * 4096;
+    for i in 0..YIGIN_SAYFA {
+        let bayrak = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::USER_ACCESSIBLE
+            | PageTableFlags::NO_EXECUTE;
+        sayfa_esle(&mut tablo, &mut kayitci, yigin_tabani + i * 4096, bayrak)?;
+    }
+
+    *AKTIF.lock() = Some(Aktif { tablo });
+    let kod = unsafe {
+        Cr3::write(l4_kare, Cr3Flags::empty());
+        let k = konsey_kullaniciya_gec(giris, YIGIN_USTU - 8, arguman);
+        Cr3::write(cek, Cr3Flags::empty());
+        k
+    };
+    interrupts::enable();
+    *AKTIF.lock() = None;
+
+    // Sürecin tüm fiziksel karelerini sıfırla (veri, yığın ve sayfa tabloları)
+    for &k in &kayitci.kareler {
+        sifirla(ofset, k);
+    }
+    Ok(if kod >= IHLAL_TABANI { Sonuc::Ihlal(kod - IHLAL_TABANI) } else { Sonuc::Cikti(kod) })
+}
+
+/// Ring 3'te oluşan bir istisnada çağrılır: süreci sonlandırır, çekirdeğe döner (geri dönmez).
+pub fn ihlal(vektor: u64) -> ! {
+    unsafe { konsey_cekirdege_don(IHLAL_TABANI + vektor) }
+}
+
+// ---------------------------------------------------------------- sistem çağrıları
+
+pub const SYS_CIKIS: u64 = 0;
+pub const SYS_YAZ: u64 = 1;
+pub const SYS_UYKU_MS: u64 = 2;
+pub const SYS_ZAMAN_MS: u64 = 3;
+pub const SYS_RASTGELE: u64 = 4;
+const HATA: u64 = u64::MAX;
+
+/// Kullanıcının verdiği [ptr, ptr+len) aralığının tamamen kullanıcı alanında ve eşlenmiş
+/// (USER, gerekirse WRITABLE) olduğunu doğrular.
+fn kullanici_araligi_gecerli(ptr: u64, len: u64, yazilacak: bool) -> bool {
+    let Some(son) = ptr.checked_add(len) else { return false };
+    if len == 0 || ptr < KULLANICI_BASI || son > KULLANICI_SONU {
+        return false;
+    }
+    let koruma = AKTIF.lock();
+    let Some(aktif) = koruma.as_ref() else { return false };
+    let mut sayfa = ptr & !0xFFF;
+    while sayfa < son {
+        match aktif.tablo.translate(VirtAddr::new(sayfa)) {
+            TranslateResult::Mapped { flags, .. } => {
+                if !flags.contains(PageTableFlags::USER_ACCESSIBLE) || (yazilacak && !flags.contains(PageTableFlags::WRITABLE)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        sayfa += 4096;
+    }
+    true
+}
+
+extern "C" fn sistem_cagrisi(no: u64, a1: u64, a2: u64, _a3: u64, _a4: u64, _a5: u64) -> u64 {
+    match no {
+        SYS_CIKIS => unsafe { konsey_cekirdege_don(a1) },
+        SYS_YAZ => {
+            if a2 > 4096 || !kullanici_araligi_gecerli(a1, a2, false) {
+                return HATA;
+            }
+            let bayt = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
+            crate::yazdir!("{}", alloc::string::String::from_utf8_lossy(bayt));
+            a2
+        }
+        SYS_UYKU_MS => {
+            let bitis = gorev::simdi_ms().saturating_add(a1.min(60_000));
+            interrupts::enable();
+            while gorev::simdi_ms() < bitis {
+                x86_64::instructions::hlt();
+            }
+            interrupts::disable();
+            0
+        }
+        SYS_ZAMAN_MS => gorev::simdi_ms(),
+        SYS_RASTGELE => {
+            if a2 > 256 || !kullanici_araligi_gecerli(a1, a2, true) {
+                return HATA;
+            }
+            let mut gecici = [0u8; 256];
+            rng::doldur(&mut gecici[..a2 as usize]);
+            unsafe { core::ptr::copy_nonoverlapping(gecici.as_ptr(), a1 as *mut u8, a2 as usize) };
+            gecici.fill(0);
+            0
+        }
+        _ => HATA,
+    }
+}
+
+/// Seri porta yazar: süreç sonlandırma bildirimi için (ekran kilidine dokunmaz).
+pub fn ihlal_gunlugu(vektor: u64, ayrinti: core::fmt::Arguments) {
+    seri_yazdirln!("[kullanıcı süreci ihlali] vektör {}: {}", vektor, ayrinti);
+}
+
+pub fn sonucu_yazdir(ad: &str, s: &Sonuc) {
+    match s {
+        Sonuc::Cikti(k) => yazdirln!("[süreç {}] normal çıktı, kod {}", ad, k),
+        Sonuc::Ihlal(v) => yazdirln!("[süreç {}] İHLAL: istisna vektörü {} -> süreç sonlandırıldı, çekirdek ayakta", ad, v),
+    }
+}
+
+#[allow(dead_code)]
+fn _kullanilmayanlar(_: PhysAddr) {}

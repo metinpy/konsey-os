@@ -10,6 +10,7 @@ set -e
 cd "$(dirname "$0")"
 CPU=${CPU:-max}
 VRNG=${VRNG:-evet}
+cargo build -p kullanici --release --target x86_64-unknown-none
 cargo build -p kernel --release --target x86_64-unknown-none
 cargo run -q -p boot --release -- target/x86_64-unknown-none/release/kernel target/konsey-bios.img
 rm -f kmon.sock seri.log ag.pcap

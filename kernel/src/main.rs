@@ -44,6 +44,7 @@ mod ekran;
 mod gdt;
 mod gorev;
 mod kat;
+mod kullanici;
 mod kesme;
 mod pci;
 mod rng;
@@ -59,6 +60,10 @@ pub fn _yazdir(args: fmt::Arguments) {
         }
     });
 }
+
+/// Kullanıcı modu programları (calistir.sh bunları önce derler).
+static HELLO: &[u8] = include_bytes!("../../target/x86_64-unknown-none/release/hello");
+static KOTU: &[u8] = include_bytes!("../../target/x86_64-unknown-none/release/kotu");
 
 const AYAR: BootloaderConfig = {
     let mut c = BootloaderConfig::new_default();
@@ -104,6 +109,20 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
             .into_option()
             .expect("önyükleyici fiziksel bellek eşlemesini vermedi"),
     );
+    {
+        // Hangi 4. düzey (L4) girdileri dolu? Kullanıcı adres aralığı seçmek için gösterilir.
+        use x86_64::registers::control::Cr3;
+        use x86_64::structures::paging::PageTable;
+        let (l4, _) = Cr3::read();
+        let tablo: &PageTable = unsafe { &*(ofset + l4.start_address().as_u64()).as_ptr() };
+        yazdir!("[bilgi] dolu L4 girdileri:");
+        for i in 0..512 {
+            if !tablo[i].is_unused() {
+                yazdir!(" {}", i);
+            }
+        }
+        yazdirln!();
+    }
     let mut esleyici = unsafe { bellek::sayfa_tablosu(ofset) };
     let mut ayirici = unsafe { bellek::KareAyirici::yeni(bolgeler) };
     bellek::yigin_baslat(&mut esleyici, &mut ayirici).expect("yığın başlatılamadı");
@@ -143,6 +162,45 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
             false
         }
     };
+
+    // ---- Aşama 4b: kullanıcı modu (ring 3), süreçler, sistem çağrıları, izolasyon sınamaları
+    kullanici::baslat();
+    yazdirln!();
+    yazdirln!("Kullanıcı modu (ring 3) sınamaları:");
+    let sinamalar: [(&str, &[u8], u64); 8] = [
+        ("hello", HELLO, 0x1234),
+        ("kotu/1 çekirdek yığınını oku", KOTU, 1),
+        ("kotu/2 çekirdek kodunu oku", KOTU, 2),
+        ("kotu/3 hlt", KOTU, 3),
+        ("kotu/4 G/Ç portu", KOTU, 4),
+        ("kotu/5 kod sayfasına yaz", KOTU, 5),
+        ("kotu/6 kötü işaretçi", KOTU, 6),
+        ("kotu/7 sıfıra böl", KOTU, 7),
+    ];
+    let mut izolasyon_tamam = true;
+    for (ad, elf, arg) in sinamalar {
+        yazdirln!("> {}", ad);
+        match kullanici::calistir(elf, arg, &mut ayirici, ofset) {
+            Ok(s) => {
+                kullanici::sonucu_yazdir(ad, &s);
+                // hello normal çıkmalı (42); kotu/6 normal çıkmalı (çağrılar reddedildi); diğer kotu'lar ihlalle bitmeli
+                let beklenen_ok = match (ad.starts_with("hello"), ad.starts_with("kotu/6")) {
+                    (true, _) => matches!(s, kullanici::Sonuc::Cikti(42)),
+                    (_, true) => matches!(s, kullanici::Sonuc::Cikti(0)),
+                    _ => matches!(s, kullanici::Sonuc::Ihlal(_)),
+                };
+                izolasyon_tamam &= beklenen_ok;
+            }
+            Err(e) => {
+                yazdirln!("[süreç {}] yüklenemedi: {:?}", ad, e);
+                izolasyon_tamam = false;
+            }
+        }
+    }
+    yazdirln!(
+        "[{}] kullanıcı modu ve izolasyon sınamaları",
+        if izolasyon_tamam { "tamam" } else { "BAŞARISIZ" }
+    );
 
     // ---- Aşama 5: ağ aygıtı. Kripto sınamaları geçmeden ve güvenilir rastgelelik olmadan AÇILMAZ
     // (başarısızlık anonimliği düşürmez: rastgele MAC/port ve ileride TLS/Tor anahtarları buna bağlı).
