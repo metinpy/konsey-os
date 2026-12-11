@@ -19,6 +19,8 @@ use sha2::Sha256;
 const KOMUT_RELAY: u8 = 3;
 const KOMUT_DESTROY: u8 = 4;
 const KOMUT_RELAY_EARLY: u8 = 9;
+const KOMUT_CREATE_FAST: u8 = 5;
+const KOMUT_CREATED_FAST: u8 = 6;
 const KOMUT_CREATE2: u8 = 10;
 const KOMUT_CREATED2: u8 = 11;
 
@@ -186,18 +188,33 @@ struct Atlama {
 }
 
 impl Atlama {
+    /// ntor anahtar malzemesi: Df(20) Db(20) Kf(16) Kb(16)
     fn yeni(km: &[u8; 72]) -> Self {
-        let mut df = Sha1::new();
-        df.update(&km[0..20]);
-        let mut db = Sha1::new();
-        db.update(&km[20..40]);
-        Atlama {
-            df,
-            db,
-            kf: Ctr::yeni(km[40..56].try_into().unwrap()),
-            kb: Ctr::yeni(km[56..72].try_into().unwrap()),
-        }
+        Self::tohumlardan(&km[0..20], &km[20..40], km[40..56].try_into().unwrap(), km[56..72].try_into().unwrap())
     }
+
+    fn tohumlardan(df_tohumu: &[u8], db_tohumu: &[u8], kf: &[u8; 16], kb: &[u8; 16]) -> Self {
+        let mut df = Sha1::new();
+        df.update(df_tohumu);
+        let mut db = Sha1::new();
+        db.update(db_tohumu);
+        Atlama { df, db, kf: Ctr::yeni(kf), kb: Ctr::yeni(kb) }
+    }
+}
+
+/// KDF-TOR (tor-spec 5.2.1): K = H(K0|0) | H(K0|1) | ...  (SHA-1)
+fn kdf_tor(k0: &[u8], uzunluk: usize) -> Vec<u8> {
+    let mut k = Vec::with_capacity(uzunluk + 20);
+    let mut i = 0u8;
+    while k.len() < uzunluk {
+        let mut h = Sha1::new();
+        h.update(k0);
+        h.update([i]);
+        k.extend_from_slice(h.finalize().as_slice());
+        i += 1;
+    }
+    k.truncate(uzunluk);
+    k
 }
 
 pub struct RoleHucresi {
@@ -255,6 +272,41 @@ impl Devre {
             }
         }
         Err(Hata::Protokol("CREATED2 gelmedi"))
+    }
+
+    /// CREATE_FAST ile tek atlamalı devre: ntor anahtarı gerektirmez; güvenlik, doğrulanmış TLS+Tor bağlantısının
+    /// kimlik doğrulamasına dayanır (ileriye dönük gizlilik YOK). Yalnızca açılış/dizin istekleri içindir
+    /// (Tor da dizin otoritelerine/yedek rölelere böyle bağlanır); gerçek trafik asla bu devreden geçmez.
+    pub async fn olustur_hizli(mut baglanti: Baglanti) -> Result<Devre, Hata> {
+        let id = rastgele_devre_kimligi();
+        let mut x = [0u8; 20];
+        rng::doldur(&mut x);
+        baglanti.hucre_gonder(&Hucre { devre: id, komut: KOMUT_CREATE_FAST, yuk: x.to_vec() }).await?;
+        for _ in 0..8 {
+            let h = baglanti.hucre_al().await?;
+            match h.komut {
+                0 | 128 => continue,
+                KOMUT_DESTROY => return Err(Hata::Protokol("röle CREATE_FAST'i reddetti (DESTROY)")),
+                KOMUT_CREATED_FAST if h.devre == id => {
+                    if h.yuk.len() < 40 {
+                        return Err(Hata::Protokol("CREATED_FAST kısa"));
+                    }
+                    let y = &h.yuk[..20];
+                    let kh = &h.yuk[20..40];
+                    let mut k0 = Vec::with_capacity(40);
+                    k0.extend_from_slice(&x);
+                    k0.extend_from_slice(y);
+                    let k = kdf_tor(&k0, 92);
+                    if !sabit_zamanli_esit(&k[..20], kh) {
+                        return Err(Hata::Protokol("CREATED_FAST: KH doğrulanamadı"));
+                    }
+                    let atlama = Atlama::tohumlardan(&k[20..40], &k[40..60], k[60..76].try_into().unwrap(), k[76..92].try_into().unwrap());
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0 });
+                }
+                k => return Err(Hata::BeklenmeyenHucre(k)),
+            }
+        }
+        Err(Hata::Protokol("CREATED_FAST gelmedi"))
     }
 
     pub fn atlama_sayisi(&self) -> usize {

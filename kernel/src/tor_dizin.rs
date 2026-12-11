@@ -1,0 +1,143 @@
+//! Açılış (bootstrap): sabitlenmiş yedek/otorite rölelerinden sertifikaları ve imzalı uzlaşıyı indirip doğrular
+//! (SARTNAME T4). Buradaki her indirme tek atlamalı CREATE_FAST dizin devresiyle yapılır; gerçek trafik değildir.
+//! GİZLİLİK NOTU: açılış sırasında yedek röle, istemcinin IP adresini görür (Tor'un kendi açılışında da böyledir).
+use crate::tor_devre::{self, Devre};
+use crate::tor_guven::{OTORITELER, YEDEKLER};
+use crate::tor_uzlasi::{self as uz, OtoriteSertifikasi, Uzlasi};
+use crate::{rng, tcpip, tls, tor, zaman};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use sha2::{Digest, Sha256};
+
+/// Bir röleye CREATE_FAST dizin devresiyle bağlanır ve tek bir GET yapar; HTTP gövdesini döndürür.
+pub async fn hizli_getir(ip: [u8; 4], port: u16, rsa: &[u8; 20], yol: &str, en_fazla: usize) -> Result<Vec<u8>, String> {
+    let akis = tcpip::baglan(ip, port).await.map_err(|e| format!("TCP: {:?}", e))?;
+    let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
+    let b = tor::baglan(t, ip, Some(rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;
+    let mut d = Devre::olustur_hizli(b).await.map_err(|e| format!("CREATE_FAST: {:?}", e))?;
+    let istek = format!("GET {} HTTP/1.0\r\nAccept-Encoding: identity\r\n\r\n", yol);
+    let sonuc = d.dizin_istegi(istek.as_bytes(), en_fazla, en_fazla).await;
+    d.kapat().await;
+    let (mut yanit, _, _) = sonuc.map_err(|e| format!("dizin isteği: {:?}", e))?;
+    let govde = uz::http_govde(&yanit).map_err(|e| format!("HTTP: {:?}", e))?;
+    let kayma = govde.as_ptr() as usize - yanit.as_ptr() as usize;
+    yanit.drain(..kayma);
+    Ok(yanit)
+}
+
+/// Sabitlenmiş yedek röleler, sonra otoritelerle sırayla dener (rastgele başlangıç). (gövde, kullanılan IP)
+pub async fn yedekten_getir(yol: &str, en_fazla: usize) -> Result<(Vec<u8>, [u8; 4]), String> {
+    let mut hedefler: Vec<([u8; 4], u16, [u8; 20])> = YEDEKLER.iter().map(|y| (y.ip, y.orport, y.rsa)).collect();
+    let basla = (rng::u64() % hedefler.len() as u64) as usize;
+    hedefler.rotate_left(basla);
+    hedefler.truncate(8);
+    hedefler.extend(OTORITELER.iter().map(|o| (o.ip, o.orport, o.rsa)));
+    let mut son_hata = String::from("hiç hedef denenmedi");
+    for (ip, port, rsa) in hedefler.into_iter().take(14) {
+        match hizli_getir(ip, port, &rsa, yol, en_fazla).await {
+            Ok(g) => return Ok((g, ip)),
+            Err(e) => {
+                crate::yazdirln!("[açılış]   {}.{}.{}.{}:{} başarısız: {}", ip[0], ip[1], ip[2], ip[3], port, e);
+                son_hata = e;
+            }
+        }
+    }
+    Err(format!("hiçbir açılış kaynağı yanıt vermedi (son hata: {})", son_hata))
+}
+
+pub struct Onyukleme {
+    pub sertifikalar: Vec<OtoriteSertifikasi>,
+    pub sertifika_metni: String,
+    pub uzlasi_metni: String,
+    pub uzlasi: Uzlasi,
+    pub simdi: u64,
+}
+
+/// Sertifikaları ve uzlaşıyı indirir, SABİTLENMİŞ otoritelere karşı doğrular.
+pub async fn onyukle() -> Result<Onyukleme, String> {
+    let simdi = zaman::simdi_unix();
+    let (anahtarlar, kaynak) = yedekten_getir("/tor/keys/all", 512 * 1024).await?;
+    let sertifika_metni = String::from_utf8(anahtarlar).map_err(|_| String::from("sertifikalar UTF-8 değil"))?;
+    let (sertifikalar, gecersiz) = uz::sertifikalari_dogrula(&sertifika_metni, simdi);
+    crate::yazdirln!(
+        "[açılış] otorite sertifikaları ({}.{}.{}.{}'den): {} geçerli, {} geçersiz",
+        kaynak[0], kaynak[1], kaynak[2], kaynak[3], sertifikalar.len(), gecersiz
+    );
+    let gerekli = OTORITELER.len() / 2 + 1;
+    if sertifikalar.len() < gerekli {
+        return Err(format!("yeterli geçerli otorite sertifikası yok ({} < {})", sertifikalar.len(), gerekli));
+    }
+    let (govde, kaynak) = yedekten_getir("/tor/status-vote/current/consensus-microdesc", 16 * 1024 * 1024).await?;
+    let uzlasi_metni = String::from_utf8(govde).map_err(|_| String::from("uzlaşı UTF-8 değil"))?;
+    let uzlasi = uz::uzlasi_dogrula(&uzlasi_metni, &sertifikalar, simdi).map_err(|e| format!("uzlaşı doğrulanamadı: {:?}", e))?;
+    crate::yazdirln!(
+        "[açılış] UZLAŞI DOĞRULANDI ({}.{}.{}.{}'den): {} bayt, {}/{} otorite imzası geçerli, {} röle",
+        kaynak[0], kaynak[1], kaynak[2], kaynak[3], uzlasi_metni.len(), uzlasi.gecerli_imza, OTORITELER.len(), uzlasi.roleler.len()
+    );
+    Ok(Onyukleme { sertifikalar, sertifika_metni, uzlasi_metni, uzlasi, simdi })
+}
+
+/// Mikro-tanımlayıcı gövdesini parçalar; her parça (özet, metin).
+pub fn mikro_parcala(metin: &str) -> Vec<([u8; 32], &str)> {
+    let mut b: Vec<usize> = metin.match_indices("onion-key\n").map(|(i, _)| i).collect();
+    b.push(metin.len());
+    b.windows(2)
+        .map(|w| {
+            let parca = &metin[w[0]..w[1]];
+            (Sha256::digest(parca.as_bytes()).into(), parca)
+        })
+        .collect()
+}
+
+/// Uzlaşıdan 3 röle seç, mikro-tanımlayıcılarını getir (özetleri UZLAŞIDAKİYLE doğrula), 3 atlamalı devre kur ve
+/// son atlamadan bir mikro-tanımlayıcı çek. Özet metin döndürür.
+pub async fn yol_ve_devre(o: &Onyukleme) -> Result<String, String> {
+    let yol = o.uzlasi.yol_sec(uz::R_V2DIR).ok_or_else(|| String::from("uygun yol seçilemedi"))?;
+    let roleler: Vec<&uz::Role> = yol.iter().map(|&i| &o.uzlasi.roleler[i]).collect();
+    let istek_yolu = format!(
+        "/tor/micro/d/{}-{}-{}",
+        tor_devre::base64_dolgusuz(&roleler[0].mikro),
+        tor_devre::base64_dolgusuz(&roleler[1].mikro),
+        tor_devre::base64_dolgusuz(&roleler[2].mikro)
+    );
+    let (govde, _) = yedekten_getir(&istek_yolu, 64 * 1024).await?;
+    let metin = String::from_utf8(govde).map_err(|_| String::from("mikro-tanımlayıcılar UTF-8 değil"))?;
+    let parcalar = mikro_parcala(&metin);
+    let mut anahtarlar = Vec::new();
+    for r in &roleler {
+        // özet, uzlaşıdaki (imzalı) özetle birebir eşleşmeli
+        let p = parcalar.iter().find(|(d, _)| *d == r.mikro).ok_or_else(|| String::from("mikro-tanımlayıcı özeti uzlaşıdakiyle eşleşmiyor"))?;
+        anahtarlar.push(uz::mikro_ayristir(p.1).ok_or_else(|| String::from("mikro-tanımlayıcı ayrıştırılamadı"))?);
+    }
+    crate::yazdirln!(
+        "[açılış] seçilen yol: giriş {}.{}.{}.{} -> orta {}.{}.{}.{} -> son {}.{}.{}.{} (mikro-tanımlayıcı özetleri doğrulandı)",
+        roleler[0].ip[0], roleler[0].ip[1], roleler[0].ip[2], roleler[0].ip[3],
+        roleler[1].ip[0], roleler[1].ip[1], roleler[1].ip[2], roleler[1].ip[3],
+        roleler[2].ip[0], roleler[2].ip[1], roleler[2].ip[2], roleler[2].ip[3]
+    );
+    // devre
+    let akis = tcpip::baglan(roleler[0].ip, roleler[0].orport).await.map_err(|e| format!("TCP: {:?}", e))?;
+    let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
+    let b = tor::baglan(t, roleler[0].ip, Some(&roleler[0].rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;
+    let mut d = Devre::olustur(b, &roleler[0].rsa, &anahtarlar[0].0).await.map_err(|e| format!("1. atlama: {:?}", e))?;
+    for n in 1..3 {
+        d.uzat(roleler[n].ip, roleler[n].orport, &roleler[n].rsa, &anahtarlar[n].1, &anahtarlar[n].0)
+            .await
+            .map_err(|e| format!("{}. atlama: {:?}", n + 1, e))?;
+    }
+    // son atlamadan, son rölenin kendi mikro-tanımlayıcısını iste ve özetini doğrula
+    let istek = format!(
+        "GET /tor/micro/d/{} HTTP/1.0\r\nAccept-Encoding: identity\r\n\r\n",
+        tor_devre::base64_dolgusuz(&roleler[2].mikro)
+    );
+    let sonuc = d.dizin_istegi(istek.as_bytes(), 64 * 1024, 64 * 1024).await;
+    d.kapat().await;
+    let (yanit, _, _) = sonuc.map_err(|e| format!("devre üzerinden dizin isteği: {:?}", e))?;
+    let govde = uz::http_govde(&yanit).map_err(|e| format!("HTTP: {:?}", e))?;
+    let ozet: [u8; 32] = Sha256::digest(govde).into();
+    if ozet != roleler[2].mikro {
+        return Err(String::from("3 atlamalı devreden gelen mikro-tanımlayıcının özeti uzlaşıdakiyle eşleşmiyor"));
+    }
+    Ok(format!("3 atlamalı devre kuruldu; uzlaşıda imzalı özetle eşleşen mikro-tanımlayıcı devreden alındı ({} bayt)", govde.len()))
+}

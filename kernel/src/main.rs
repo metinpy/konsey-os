@@ -55,6 +55,10 @@ mod tls;
 mod tor;
 mod tor_sertifika;
 mod tor_devre;
+mod tor_dizin;
+mod tor_guven;
+mod tor_uzlasi;
+mod zaman;
 mod sinama_roleleri;
 
 pub fn _yazdir(args: fmt::Arguments) {
@@ -241,7 +245,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     gorev::baslat(klavye_gorevi());
     if ag_acik {
         gorev::baslat(ag_sinamasi());
-        gorev::baslat(devre_sinamasi());
+        gorev::baslat(t4_sinamasi());
     }
     gorev::calistir()
 }
@@ -319,7 +323,7 @@ fn parmak_izi(hex: &str) -> [u8; 20] {
 /// Gerçek rölenin CERTS verisini bilerek bozar; her bozulma REDDEDİLMELİ. Dönüş: (reddedilen, toplam).
 fn certs_olumsuz_sinama(certs_yuku: &[u8], tls_sert: &[u8], beklenen: &[u8; 20]) -> (usize, usize) {
     use crate::tor_sertifika::{certs_ayristir, kimlik_dogrula};
-    let simdi = (tls::SABIT_UNIX_ZAMAN_SN / 3600) as u32;
+    let simdi = (crate::zaman::simdi_unix() / 3600) as u32;
     let mut reddedilen = 0;
     let mut toplam = 0;
     let temel = certs_ayristir(certs_yuku).expect("kendi CERTS verisi ayrıştırılamadı");
@@ -496,6 +500,102 @@ async fn devre_sinamasi() {
     }
     devre.kapat().await;
     yazdirln!("[görev D] T3 sınaması bitti");
+}
+
+/// Görev D (T4 sınaması): sabitlenmiş otoritelerle imzalı uzlaşıyı doğrula, olumsuz durumları dene, yolu kur.
+async fn t4_sinamasi() {
+    use tor_uzlasi as uz;
+    if tcpip::adres_bekle(20_000).await.is_err() {
+        return;
+    }
+    yazdirln!("[görev D] zaman sınaması: {}", if zaman::sinama() { "tamam" } else { "BAŞARISIZ" });
+    yazdirln!("[görev D] RTC (UTC): {}", zaman::simdi_unix());
+    let o = match tor_dizin::onyukle().await {
+        Ok(o) => o,
+        Err(e) => {
+            yazdirln!("[görev D] AÇILIŞ BAŞARISIZ (güvensiz veri kullanılmadı): {}", e);
+            return;
+        }
+    };
+    yazdirln!(
+        "[görev D] uzlaşı: geçerlilik {} .. {} (taze: {}), {} röle, {} imza",
+        o.uzlasi.gecerli_baslangic, o.uzlasi.gecerlilik_sonu, o.uzlasi.taze_bitis, o.uzlasi.roleler.len(), o.uzlasi.gecerli_imza
+    );
+    let simdi = o.simdi;
+    let mut tamam = 0;
+    let mut toplam = 0;
+    // a) imzalı bölgede tek karakter değişikliği: hiçbir imza tutmamalı
+    {
+        let mut m = o.uzlasi_metni.clone();
+        let konum = m.find("\nr ").unwrap() + 4;
+        let b = unsafe { m.as_bytes_mut() };
+        b[konum] = if b[konum] == b'a' { b'b' } else { b'a' };
+        toplam += 1;
+        match uz::uzlasi_dogrula(&m, &o.sertifikalar, simdi) {
+            Err(uz::Hata::ImzaYetersiz { gecerli: 0, .. }) => tamam += 1,
+            r => yazdirln!("[görev D]   UYARI (a): bozuk uzlaşı beklenmedik sonuç: {:?}", r.map(|u| u.gecerli_imza)),
+        }
+    }
+    // b) çoğunluktan az imza (ilk 4 imza bloğu)
+    {
+        let konumlar: alloc::vec::Vec<usize> = o.uzlasi_metni.match_indices("\ndirectory-signature ").map(|(i, _)| i).collect();
+        toplam += 1;
+        if konumlar.len() >= 5 {
+            let m = &o.uzlasi_metni[..konumlar[4] + 1];
+            match uz::uzlasi_dogrula(m, &o.sertifikalar, simdi) {
+                Err(uz::Hata::ImzaYetersiz { gecerli, gerekli }) => {
+                    yazdirln!("[görev D]   (b) {} < {} imza: reddedildi", gecerli, gerekli);
+                    tamam += 1;
+                }
+                r => yazdirln!("[görev D]   UYARI (b): {:?}", r.map(|u| u.gecerli_imza)),
+            }
+        } else {
+            yazdirln!("[görev D]   (b) atlandı: {} imza bloğu", konumlar.len());
+            toplam -= 1;
+        }
+    }
+    // c) sertifikasız (otorite anahtarı bilinmiyor)
+    toplam += 1;
+    if matches!(uz::uzlasi_dogrula(&o.uzlasi_metni, &[], simdi), Err(uz::Hata::ImzaYetersiz { gecerli: 0, .. })) {
+        tamam += 1;
+    }
+    // d) saat çok ileri / çok geri
+    toplam += 1;
+    if matches!(uz::uzlasi_dogrula(&o.uzlasi_metni, &o.sertifikalar, simdi + 3 * 86400), Err(uz::Hata::Zaman(_))) {
+        tamam += 1;
+    }
+    toplam += 1;
+    if matches!(uz::uzlasi_dogrula(&o.uzlasi_metni, &o.sertifikalar, simdi.saturating_sub(3 * 86400)), Err(uz::Hata::Zaman(_))) {
+        tamam += 1;
+    }
+    // e) bozulmuş otorite sertifikası: geçerli sertifika sayısı bir azalmalı
+    {
+        let (once, _) = uz::sertifikalari_dogrula(&o.sertifika_metni, simdi);
+        let mut m = o.sertifika_metni.clone();
+        // her sertifikanın yayın tarihini bozmak, imzalı metni değiştirir: hiçbiri geçerli kalmamalı
+        let konumlar: alloc::vec::Vec<usize> =
+            m.match_indices("dir-key-published ").map(|(i, _)| i + "dir-key-published ".len() + 2).collect();
+        let b = unsafe { m.as_bytes_mut() };
+        for k in konumlar {
+            b[k] = if b[k] == b'2' { b'3' } else { b'2' };
+        }
+        let (sonra, _) = uz::sertifikalari_dogrula(&m, simdi);
+        toplam += 1;
+        if once.len() > 0 && sonra.is_empty() {
+            tamam += 1;
+        } else {
+            yazdirln!("[görev D]   UYARI (e): sertifika sayısı {} -> {}", once.len(), sonra.len());
+        }
+    }
+    yazdirln!("[görev D] OLUMSUZ SINAMA: {}/{} reddedildi", tamam, toplam);
+    if tamam != toplam {
+        yazdirln!("[görev D] BAŞARISIZ: bozuk girdi kabul edildi!");
+    }
+    match tor_dizin::yol_ve_devre(&o).await {
+        Ok(s) => yazdirln!("[görev D] T4 UÇTAN UCA TAMAM: {}", s),
+        Err(e) => yazdirln!("[görev D] yol/devre başarısız: {}", e),
+    }
+    yazdirln!("[görev D] T4 sınaması bitti");
 }
 
 /// Görev D (T2 sınaması, artık kullanılmıyor): bir Tor rölesiyle TLS + Tor bağlantı el sıkışması.

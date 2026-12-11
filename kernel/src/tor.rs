@@ -166,7 +166,7 @@ pub async fn baglan(
 
     // 4) kimlik doğrulama (başarısızsa bağlantı kullanılmaz)
     let sertifikalar = tor_sertifika::certs_ayristir(&certs_yuku)?;
-    let simdi_saat = (tls::SABIT_UNIX_ZAMAN_SN / 3600) as u32;
+    let simdi_saat = (crate::zaman::simdi_unix() / 3600) as u32;
     let kimlik = tor_sertifika::kimlik_dogrula(&sertifikalar, &tls_sertifikasi, simdi_saat, beklenen_rsa)?;
 
     // 5) NETINFO'yu çözümle
