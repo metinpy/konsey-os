@@ -1,0 +1,120 @@
+//! Kesmeler ve istisnalar: IDT, 8259 PIC, 100 Hz PIT zamanlayıcı ve PS/2 klavye.
+//! Kural: kesme işleyicileri ekrana yazmaz (ekran kilidi ana kodda tutuluyor olabilir, kilitlenme olur);
+//! yalnızca sayaç artırır, tuş tamponuna yazar veya seri porta hata basar.
+use crate::gdt;
+use core::sync::atomic::{AtomicU64, Ordering};
+use pc_keyboard::{layouts, DecodedKey, HandleControl, PS2Keyboard, ScancodeSet1};
+use pic8259::ChainedPics;
+use spin::{LazyLock as Lazy, Mutex};
+use x86_64::instructions::interrupts;
+use x86_64::instructions::port::Port;
+use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
+
+pub const PIC1_OFSET: u8 = 32;
+pub const PIC2_OFSET: u8 = PIC1_OFSET + 8;
+const ZAMANLAYICI: u8 = PIC1_OFSET;
+const KLAVYE: u8 = PIC1_OFSET + 1;
+pub const PIT_HZ: u64 = 100;
+
+pub static PICLER: Mutex<ChainedPics> = Mutex::new(unsafe { ChainedPics::new(PIC1_OFSET, PIC2_OFSET) });
+pub static TIKLAR: AtomicU64 = AtomicU64::new(0);
+
+static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
+    let mut idt = InterruptDescriptorTable::new();
+    idt.breakpoint.set_handler_fn(kesme_breakpoint);
+    unsafe {
+        idt.double_fault.set_handler_fn(cift_hata).set_stack_index(gdt::CIFT_HATA_IST);
+    }
+    idt.page_fault.set_handler_fn(sayfa_hatasi);
+    idt.general_protection_fault.set_handler_fn(genel_koruma_hatasi);
+    idt[ZAMANLAYICI].set_handler_fn(zamanlayici);
+    idt[KLAVYE].set_handler_fn(klavye);
+    idt
+});
+
+pub fn baslat() {
+    IDT.load();
+}
+
+/// PIC'i ve PIT'i ayarlar, kesmeleri açar.
+pub fn kesmeleri_ac() {
+    unsafe { PICLER.lock().initialize() };
+    let bolen = (1_193_182 / PIT_HZ) as u16;
+    unsafe {
+        Port::<u8>::new(0x43).write(0x36); // kanal 0, kare dalga
+        let mut veri = Port::<u8>::new(0x40);
+        veri.write((bolen & 0xFF) as u8);
+        veri.write((bolen >> 8) as u8);
+    }
+    interrupts::enable();
+}
+
+// ---- istisnalar
+
+extern "x86-interrupt" fn kesme_breakpoint(cerceve: InterruptStackFrame) {
+    seri_yazdirln!("İSTİSNA: breakpoint\n{:#?}", cerceve);
+}
+
+extern "x86-interrupt" fn cift_hata(cerceve: InterruptStackFrame, _hata: u64) -> ! {
+    panic!("ÇİFT HATA\n{:#?}", cerceve);
+}
+
+extern "x86-interrupt" fn genel_koruma_hatasi(cerceve: InterruptStackFrame, hata: u64) {
+    panic!("GENEL KORUMA HATASI (kod {})\n{:#?}", hata, cerceve);
+}
+
+extern "x86-interrupt" fn sayfa_hatasi(cerceve: InterruptStackFrame, hata: PageFaultErrorCode) {
+    use x86_64::registers::control::Cr2;
+    panic!("SAYFA HATASI adres={:?} neden={:?}\n{:#?}", Cr2::read(), hata, cerceve);
+}
+
+// ---- donanım kesmeleri
+
+extern "x86-interrupt" fn zamanlayici(_cerceve: InterruptStackFrame) {
+    TIKLAR.fetch_add(1, Ordering::Relaxed);
+    unsafe { PICLER.lock().notify_end_of_interrupt(ZAMANLAYICI) };
+}
+
+static KLAVYE_COZUCU: Lazy<Mutex<PS2Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::new(|| {
+    Mutex::new(PS2Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore))
+});
+
+const TAMPON_BOYUTU: usize = 64;
+
+struct Halka {
+    veri: [char; TAMPON_BOYUTU],
+    bas: usize,
+    son: usize,
+}
+
+static TUS_TAMPONU: Mutex<Halka> = Mutex::new(Halka { veri: ['\0'; TAMPON_BOYUTU], bas: 0, son: 0 });
+
+extern "x86-interrupt" fn klavye(_cerceve: InterruptStackFrame) {
+    let tarama: u8 = unsafe { Port::new(0x60).read() };
+    let mut k = KLAVYE_COZUCU.lock();
+    if let Ok(Some(olay)) = k.add_byte(tarama) {
+        if let Some(DecodedKey::Unicode(c)) = k.process_keyevent(olay) {
+            let mut t = TUS_TAMPONU.lock();
+            let sonraki = (t.son + 1) % TAMPON_BOYUTU;
+            if sonraki != t.bas {
+                let s = t.son;
+                t.veri[s] = c;
+                t.son = sonraki;
+            } // tampon doluysa tuş atılır
+        }
+    }
+    unsafe { PICLER.lock().notify_end_of_interrupt(KLAVYE) };
+}
+
+/// Tampondaki bir sonraki tuşu döndürür (yoksa None). Kesmeler kapatılarak kilitlenme önlenir.
+pub fn tus_oku() -> Option<char> {
+    interrupts::without_interrupts(|| {
+        let mut t = TUS_TAMPONU.lock();
+        if t.bas == t.son {
+            return None;
+        }
+        let c = t.veri[t.bas];
+        t.bas = (t.bas + 1) % TAMPON_BOYUTU;
+        Some(c)
+    })
+}

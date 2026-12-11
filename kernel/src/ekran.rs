@@ -26,6 +26,7 @@ impl Ekran {
         e
     }
 
+    #[allow(dead_code)]
     pub fn boyut(&self) -> (usize, usize) {
         (self.bilgi.width, self.bilgi.height)
     }

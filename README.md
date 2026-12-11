@@ -1,9 +1,19 @@
 # KonseyOS çekirdeği (Rust)
 
-Sıfırdan yazılan x86_64 çekirdek. Çalıştırma: ./calistir.sh (QEMU gerekir).
-Aşama 1: açılış, seri günlük, ekrana Türkçe yazı, panik işleyicisi.
+Sıfırdan yazılan x86_64 çekirdek. Çalıştırma: ./calistir.sh (QEMU gerekir). Seri günlük: seri.log.
+
+## Durum
+
+| Aşama | İçerik | Durum |
+|-------|--------|-------|
+| 1 | Açılış, seri günlük, Türkçe ekran yazısı, panik işleyicisi | tamam |
+| 2 | GDT/TSS, IDT, istisnalar (çift hata ayrı yığında), 100 Hz zamanlayıcı, klavye | tamam |
+| 3 | Sayfa tablosu, kare ayırıcı, çekirdek yığını, serbest bırakılan belleği sıfırlayan ayırıcı | tamam |
+| 4 | Görevler (çoklu iş parçacığı), sistem çağrıları, kullanıcı modu | yok |
+| 5 | PCI, virtio-net sürücüsü, TCP/IP | yok |
+| 6 | Tek çıkış yollu ağ hizmeti ve Tor istemcisi | yok |
 
 ## Anonimlik
 
-Tasarım kuralları ve ölçülebilir gereksinimler: ../anonimlik/SARTNAME.md (bölüm 4: Rust çekirdeği için ilkeler).
-Bu çekirdek ağ yığını ve Tor istemcisi olmadan anonim değildir; şartnamedeki hiçbir madde henüz bu çekirdekte sağlanmıyor.
+Gereksinimler ve test yöntemleri: ../anonimlik/SARTNAME.md.
+Bu çekirdekte şu an yalnızca G6nın

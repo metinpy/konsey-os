@@ -1,0 +1,95 @@
+//! Bellek yönetimi: sayfa tablosu erişimi, fiziksel kare ayırıcı, çekirdek yığını (heap).
+//! Anonimlik (SARTNAME G6): serbest bırakılan her bellek bloğu hemen SIFIRLANIR; böylece
+//! bir sürecin verisi, bellek yeniden kullanılsa ya da bellek dökümü alınsa bile geride kalmaz.
+use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
+use core::alloc::{GlobalAlloc, Layout};
+use linked_list_allocator::LockedHeap;
+use x86_64::registers::control::Cr3;
+use x86_64::structures::paging::mapper::MapToError;
+use x86_64::structures::paging::{
+    FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
+};
+use x86_64::{PhysAddr, VirtAddr};
+
+pub const YIGIN_BASI: usize = 0x_4444_4444_0000;
+pub const YIGIN_BOYUTU: usize = 1024 * 1024; // 1 MiB
+
+/// Serbest bırakılan belleği sıfırlayan genel ayırıcı.
+pub struct SifirlayanAyirici(LockedHeap);
+
+unsafe impl GlobalAlloc for SifirlayanAyirici {
+    unsafe fn alloc(&self, yerlesim: Layout) -> *mut u8 {
+        self.0.alloc(yerlesim)
+    }
+
+    unsafe fn dealloc(&self, isaretci: *mut u8, yerlesim: Layout) {
+        // Sıfırlama, ayırıcıya geri verilmeden ÖNCE yapılır.
+        for i in 0..yerlesim.size() {
+            core::ptr::write_volatile(isaretci.add(i), 0);
+        }
+        self.0.dealloc(isaretci, yerlesim)
+    }
+}
+
+#[global_allocator]
+static AYIRICI: SifirlayanAyirici = SifirlayanAyirici(LockedHeap::empty());
+
+/// Önyükleyicinin eşlediği tüm fiziksel belleğe `fiziksel_ofset` ile erişen sayfa tablosu.
+///
+/// # Güvenlik
+/// `fiziksel_ofset`, tüm fiziksel belleğin eşlendiği doğru sanal ofset olmalı; yalnızca bir kez çağrılmalı.
+pub unsafe fn sayfa_tablosu(fiziksel_ofset: VirtAddr) -> OffsetPageTable<'static> {
+    let (dortuncu_duzey, _) = Cr3::read();
+    let sanal = fiziksel_ofset + dortuncu_duzey.start_address().as_u64();
+    let tablo: &'static mut PageTable = &mut *sanal.as_mut_ptr();
+    OffsetPageTable::new(tablo, fiziksel_ofset)
+}
+
+/// Önyükleyicinin bellek haritasındaki "kullanılabilir" bölgelerden 4 KiB'lık kare verir.
+pub struct KareAyirici {
+    bolgeler: &'static MemoryRegions,
+    sonraki: usize,
+}
+
+impl KareAyirici {
+    /// # Güvenlik
+    /// `bolgeler` doğru olmalı: "Usable" işaretli bölgeler gerçekten boş olmalı.
+    pub unsafe fn yeni(bolgeler: &'static MemoryRegions) -> Self {
+        KareAyirici { bolgeler, sonraki: 0 }
+    }
+
+    fn kullanilabilir_kareler(&self) -> impl Iterator<Item = PhysFrame> {
+        self.bolgeler
+            .iter()
+            .filter(|b| b.kind == MemoryRegionKind::Usable)
+            .map(|b| b.start..b.end)
+            .flat_map(|aralik| aralik.step_by(4096))
+            .map(|adres| PhysFrame::containing_address(PhysAddr::new(adres)))
+    }
+}
+
+unsafe impl FrameAllocator<Size4KiB> for KareAyirici {
+    fn allocate_frame(&mut self) -> Option<PhysFrame> {
+        let kare = self.kullanilabilir_kareler().nth(self.sonraki);
+        self.sonraki += 1;
+        kare
+    }
+}
+
+pub fn yigin_baslat(
+    esleyici: &mut impl Mapper<Size4KiB>,
+    ayirici: &mut impl FrameAllocator<Size4KiB>,
+) -> Result<(), MapToError<Size4KiB>> {
+    let sayfalar = {
+        let bas = VirtAddr::new(YIGIN_BASI as u64);
+        let son = bas + YIGIN_BOYUTU as u64 - 1u64;
+        Page::range_inclusive(Page::containing_address(bas), Page::containing_address(son))
+    };
+    for sayfa in sayfalar {
+        let kare = ayirici.allocate_frame().ok_or(MapToError::FrameAllocationFailed)?;
+        let bayraklar = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
+        unsafe { esleyici.map_to(sayfa, kare, bayraklar, ayirici)?.flush() };
+    }
+    unsafe { AYIRICI.0.lock().init(YIGIN_BASI as *mut u8, YIGIN_BOYUTU) };
+    Ok(())
+}
