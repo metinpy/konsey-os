@@ -9,3 +9,4 @@ OVMF_VARS.fd
 t7/
 target_tani/
 tanilama_ekran_*.png
+bios_ekran_*.png
