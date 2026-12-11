@@ -10,9 +10,10 @@ sanal ağ kartının tüm trafiği: `ag.pcap`. Ağ sınaması için ana makinede
 | 1 | Açılış, seri günlük, Türkçe ekran yazısı, panik işleyicisi | tamam |
 | 2 | GDT/TSS, IDT, istisnalar (çift hata ayrı yığında), 100 Hz zamanlayıcı, klavye | tamam |
 | 3 | Sayfa tablosu, kare ayırıcı, çekirdek yığını, serbest bırakılan belleği sıfırlayan ayırıcı | tamam |
-| 4 | Görevler (çoklu iş parçacığı), sistem çağrıları, kullanıcı modu | yok |
+| 4a | Async görev yürütücüsü (işbirlikçi çoklu görev), async TCP arayüzü | tamam |
+| 4b | Sistem çağrıları, kullanıcı modu (Tor istemcisini çekirdekten ayırmak için) | yok |
 | 5 | PCI taraması, virtio-net sürücüsü (rastgele MAC), TCP/IP (smoltcp: DHCP, ARP, TCP) | tamam (QEMU'da) |
-| 6 | Tek çıkış yollu ağ hizmeti ve Tor istemcisi | yok |
+| 6 | Tor istemcisi (T0–T7, bkz. TOR_YOLHARITASI.md) | yok; kripto/TLS kütüphaneleri çekirdekte derleniyor (yoklama) |
 
 ## Anonimlik (../anonimlik/SARTNAME.md)
 
