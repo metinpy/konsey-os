@@ -2,4 +2,6 @@ target/
 *.img
 seri.log
 kmon.sock
-ekran.png
+ekran*.png
+ag.pcap
+sunucu.log

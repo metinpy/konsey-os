@@ -37,8 +37,12 @@ macro_rules! yazdirln {
     ($($arg:tt)*) => ($crate::yazdir!("{}\n", format_args!($($arg)*)));
 }
 
+mod ag;
 mod bellek;
 mod ekran;
+mod pci;
+mod rastgele;
+mod tcpip;
 mod gdt;
 mod kesme;
 mod seri;
@@ -71,7 +75,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
         *ekran::EKRAN.lock() = Some(ekran::Ekran::yeni(fb));
     }
 
-    yazdirln!("KonseyOS çekirdeği v0.2");
+    yazdirln!("KonseyOS çekirdeği v0.3");
     yazdirln!("=======================");
     yazdirln!();
 
@@ -118,6 +122,20 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
         "[{}] Serbest bırakılan bellek sıfırlanıyor (SARTNAME G6)",
         if sifirlandi { "tamam" } else { "BAŞARISIZ" }
     );
+
+    // ---- Aşama 5: ağ
+    yazdirln!();
+    yazdirln!("Ağ aygıtı aranıyor (PCI)...");
+    match ag::VirtioAg::baslat(&mut ayirici, ofset) {
+        Some(mut aygit) => {
+            yazdirln!("[tamam] virtio-net bulundu");
+            yazdirln!("  donanım MAC {:02x?} KULLANILMIYOR", aygit.donanim_mac);
+            yazdirln!("  rastgele MAC {:02x?} (SARTNAME G4)", aygit.mac);
+            let tamam = tcpip::dene(&mut aygit, [10, 0, 2, 2], 7777);
+            yazdirln!("[{}] TCP/IP sınaması", if tamam { "tamam" } else { "BAŞARISIZ" });
+        }
+        None => yazdirln!("[uyarı] virtio-net aygıtı bulunamadı"),
+    }
 
     yazdirln!();
     yazdirln!("Klavyeden yazın (şimdilik ABD düzeni). 5 saniyede bir sayaç görünür.");

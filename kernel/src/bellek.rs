@@ -68,6 +68,33 @@ impl KareAyirici {
     }
 }
 
+impl KareAyirici {
+    /// `adet` kadar ARDIŞIK fiziksel kareyi (DMA için) ayırır ve ilkinin adresini döndürür.
+    /// Atlanan, bitişik olmayan kareler kullanılmadan kalır (küçük bir israf).
+    pub fn bitisik(&mut self, adet: usize) -> Option<PhysAddr> {
+        let mut baslangic: Option<PhysAddr> = None;
+        let mut say = 0usize;
+        let mut onceki = 0u64;
+        let mut gorulen = 0usize;
+        for kare in self.kullanilabilir_kareler().skip(self.sonraki) {
+            let a = kare.start_address().as_u64();
+            gorulen += 1;
+            if baslangic.is_some() && a == onceki + 4096 {
+                say += 1;
+            } else {
+                baslangic = Some(kare.start_address());
+                say = 1;
+            }
+            onceki = a;
+            if say == adet {
+                self.sonraki += gorulen;
+                return baslangic;
+            }
+        }
+        None
+    }
+}
+
 unsafe impl FrameAllocator<Size4KiB> for KareAyirici {
     fn allocate_frame(&mut self) -> Option<PhysFrame> {
         let kare = self.kullanilabilir_kareler().nth(self.sonraki);
