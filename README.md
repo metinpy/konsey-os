@@ -4,8 +4,24 @@ Sıfırdan yazılan x86_64 araştırma çekirdeği; amaç USB'den çalışan, To
 (QEMU gerekir; gerçek internet erişimi ister). Seri günlük: `seri.log`, sanal ağ kartının tüm trafiği: `ag.pcap`.
 UEFI/USB denemesi: `./calistir_usb.sh`.
 
-**Bu bir araştırma çekirdeğidir: yalnızca QEMU'da denendi, denetlenmedi, kullanıcıya dönük uygulaması yok. Gerçek anonimlik ihtiyacı için kullanmayın.**
+**Bu bir araştırma çekirdeğidir: yalnızca QEMU'da denendi, denetlenmedi. Gerçek anonimlik ihtiyacı için kullanmayın.**
 Ayrıntılı ve dürüst ölçüm: **T7_RAPOR.md**.
+
+## Kullanım (kabuk)
+
+Açılışta Türkçe bir kabuk gelir (klavye: Türkçe Q). `yardim` komutları listeler. Tipik akış:
+
+```
+baglan                      Tor'a bağlan: otoriteleri doğrula, imzalı uzlaşıyı indir (~1 dk)
+ip                          Tor üzerinden görünen IP adresin (check.torproject.org doğrular)
+getir www.eff.org           https sayfasını Tor üzerinden getir, metin olarak oku
+baglantilar / ac 5          sayfadaki numaralı bağlantıları listele / aç
+```
+
+Düzenleme: yön tuşları, Home/End, Tab (komut tamamlama), yukarı/aşağı ok (geçmiş), PgUp/PgDn (geri kaydırma).
+Sayfa görüntüleyici: boşluk/PgDn ileri, b/PgUp geri, g/G baş/son, q çık. Görüntüleyici bir tarayıcı DEĞİLDİR: JavaScript, CSS,
+form, çerez ve görsel yoktur; yalnızca metin ve bağlantılar gösterilir, hiçbir alt kaynak yüklenmez.
+Yanıt vermeyen röleler için zaman aşımı ve yeniden deneme vardır (devre başına 60 sn, en çok 3 deneme).
 
 ## Durum
 
@@ -27,6 +43,8 @@ Ayrıntılı ve dürüst ölçüm: **T7_RAPOR.md**.
 | HTTPS | Tor akışı üzerinde web kipi TLS: Mozilla kökleriyle zincir, ad ve süre doğrulaması; güvenilir saat imzalı uzlaşıdan | tamam (QEMU): check.torproject.org `IsTor:true`; yanlış ad / süresi dolmuş / bilinmeyen yayıncı 3/3 reddedildi |
 | T6 | Çıkış filtresi: yalnızca ARP, DHCP ve onaylı Tor rölesi TCP'si ağa çıkar | tamam (QEMU) |
 | T7 | Şartnamenin yeniden ölçümü | tamam: T7_RAPOR.md |
+| Kabuk | Türkçe Q klavye, kaydırmalı terminal (geçmiş, renkler), satır düzenleme, komutlar, HTML→metin sayfa görüntüleyici, yönlendirme, numaralı bağlantılar | tamam (QEMU; PS/2 klavye) |
+| Donanım | Tanılama imajı (`tanilama_imaji.sh`), tüm PCI veri yolları, ACPI raporu | tanılama hazır; gerçek donanımda DENENMEDİ, ağ kartı sürücüsü yok |
 
 Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_DONANIM.md.
 

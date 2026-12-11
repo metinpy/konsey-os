@@ -20,6 +20,23 @@ struct YeniKuyruk(Vec<Gorev>);
 unsafe impl Send for YeniKuyruk {}
 static YENI: Mutex<YeniKuyruk> = Mutex::new(YeniKuyruk(Vec::new()));
 
+/// `f` en çok `ms` milisaniyede bitmezse bırakılır (düşürülür) ve None döner. Düşürülen gelecekteki kaynaklar
+/// (ör. TCP akışı) kendi `Drop`'larıyla serbest bırakılır.
+pub async fn zaman_asimi<F: Future>(ms: u64, f: F) -> Option<F::Output> {
+    let bitis = simdi_ms() + ms;
+    let mut f = core::pin::pin!(f);
+    core::future::poll_fn(|cx| {
+        if let Poll::Ready(v) = f.as_mut().poll(cx) {
+            return Poll::Ready(Some(v));
+        }
+        if simdi_ms() >= bitis {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 /// Yeni bir görev başlatır (yürütücü çalışırken de çağrılabilir).
 pub fn baslat(gelecek: impl Future<Output = ()> + 'static) {
     x86_64::instructions::interrupts::without_interrupts(|| {

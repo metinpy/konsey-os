@@ -34,6 +34,12 @@ unsafe impl GlobalAlloc for SifirlayanAyirici {
 #[global_allocator]
 static AYIRICI: SifirlayanAyirici = SifirlayanAyirici(LockedHeap::empty());
 
+/// (kullanılan, serbest) bayt: çekirdek yığını.
+pub fn yigin_kullanim() -> (usize, usize) {
+    let h = AYIRICI.0.lock();
+    (h.used(), h.free())
+}
+
 /// Önyükleyicinin eşlediği tüm fiziksel belleğe `fiziksel_ofset` ile erişen sayfa tablosu.
 ///
 /// # Güvenlik

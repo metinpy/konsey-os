@@ -45,7 +45,10 @@ mod cikis;
 mod ekran;
 mod gdt;
 mod gorev;
+mod html;
+mod kabuk;
 mod kat;
+mod klavye;
 mod kullanici;
 mod kesme;
 mod pci;
@@ -64,8 +67,38 @@ mod tor_guven;
 mod tor_uzlasi;
 mod zaman;
 
+/// Açılış (kabuk başlamadan önceki) çıktının kaydı;  komutu gösterir. Statik: yığın hazır olmadan da çalışır.
+pub struct AcilisGunlugu {
+    pub veri: [u8; 24_576],
+    pub uzunluk: usize,
+    pub acik: bool,
+}
+
+pub static ACILIS: spin::Mutex<AcilisGunlugu> = spin::Mutex::new(AcilisGunlugu { veri: [0; 24_576], uzunluk: 0, acik: true });
+
+impl fmt::Write for AcilisGunlugu {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let n = s.len().min(self.veri.len() - self.uzunluk);
+        self.veri[self.uzunluk..self.uzunluk + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.uzunluk += n;
+        Ok(())
+    }
+}
+
+impl AcilisGunlugu {
+    pub fn metin(&self) -> String {
+        String::from_utf8_lossy(&self.veri[..self.uzunluk]).into_owned()
+    }
+}
+
 pub fn _yazdir(args: fmt::Arguments) {
     let _ = seri::Seri.write_fmt(args);
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut g = ACILIS.lock();
+        if g.acik {
+            let _ = g.write_fmt(args);
+        }
+    });
     // Ekran kilidi alınırken kesmeler kapatılır (kilitlenmeyi önlemek için).
     x86_64::instructions::interrupts::without_interrupts(|| {
         if let Some(e) = ekran::EKRAN.lock().as_mut() {
@@ -247,39 +280,20 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
         yazdirln!("[ENGEL] Ağ BAŞLATILMADI: kripto sınamaları veya güvenilir rastgelelik sağlanamadı.");
     }
 
-    // ---- Aşama 4a: görevler
-    yazdirln!();
-    yazdirln!("Görevler başlatılıyor (işbirlikçi çoklu görev)...");
-    gorev::baslat(kalp_atisi());
-    gorev::baslat(klavye_gorevi());
-    if ag_acik {
-        gorev::baslat(ag_sinamasi());
-        gorev::baslat(https_sinamasi());
+    // ---- Kabuk: açılış günlüğü kaydedilir, ekran silinir, geri kaydırma açılır, kabuk başlar
+    ACILIS.lock().acik = false;
+    if let Some(e) = ekran::EKRAN.lock().as_mut() {
+        e.gecmis_ac();
+        e.sil();
     }
+    gorev::baslat(kabuk::calistir(ag_acik));
     gorev::calistir()
-}
-
-/// Görev A: düzenli çalıştığını gösterir (ağ görevi beklerken de ilerlediğini kanıtlar).
-async fn kalp_atisi() {
-    for n in 1..=6 {
-        gorev::uyku_ms(1000).await;
-        yazdirln!("[görev A] kalp atışı {} (t={} ms)", n, gorev::simdi_ms());
-    }
-}
-
-/// Görev B: klavyeden gelen tuşları ekrana yazar.
-async fn klavye_gorevi() {
-    loop {
-        while let Some(c) = kesme::tus_oku() {
-            yazdir!("{}", c);
-        }
-        gorev::sira_ver().await;
-    }
 }
 
 /// Görev C: DHCP ile adres al, ana makinedeki sunucuya bağlan, veri alışverişi yap, bağlantıyı kapat.
 /// Görev C (T6 sınaması): DHCP ile adres al; çıkış filtresi uygulama yolunu ENGELLEMELİ.
 /// (Önceki sürüm ana makinedeki sunucuya doğrudan TCP açardı; artık böyle bir yol YOKTUR.)
+#[allow(dead_code)]
 async fn ag_sinamasi() {
     match tcpip::adres_bekle(15_000).await {
         Ok(a) => yazdirln!("[görev C] DHCP adresi: {}", a),
@@ -412,6 +426,7 @@ async fn t4_sinamasi() {
 }
 
 /// Görev D (HTTPS sınaması): Tor üzerinden gerçek HTTPS; bilerek bozuk sertifikalı siteler REDDEDİLMELİ.
+#[allow(dead_code)]
 async fn https_sinamasi() {
     if tcpip::adres_bekle(20_000).await.is_err() {
         return;
@@ -423,10 +438,16 @@ async fn https_sinamasi() {
             return;
         }
     };
+    https_sinamalari(&o).await;
+}
+
+/// Hazır bir (doğrulanmış) Tor önyüklemesiyle HTTPS sınamalarını yapar (kabuktaki `sinama` komutu da bunu çağırır).
+async fn https_sinamalari(o: &tor_dizin::Onyukleme) {
+    let o = o;
     yazdirln!("[görev D] güvenilir saat: {:?}", zaman::guvenilir_simdi());
     // 1) olumlu: geçerli sertifikalı siteler
     for (ana, yol) in [("check.torproject.org", "/api/ip"), ("example.com", "/")] {
-        match tor_https::https_getir(&o, ana, yol).await {
+        match tor_https::https_getir(o, ana, yol).await {
             Ok(y) => {
                 let govde = core::str::from_utf8(&y.govde).unwrap_or("(UTF-8 değil)");
                 let ozet: alloc::string::String = govde.chars().take(120).collect();
@@ -454,7 +475,7 @@ async fn https_sinamasi() {
         }
         // ad sınaması: sertifikası bilerek başka bir ada verilmiş herkese açık test sitesi (SNI ile aynı ad)
         let ana = if tur == "ad" { "wrong.host.badssl.com" } else { "example.com" };
-        let sonuc = tor_https::el_sikisma_dene(&o, ana, ana).await;
+        let sonuc = tor_https::el_sikisma_dene(o, ana, ana).await;
         // eski duruma dön
         tls::SINAMA_BOS_KOK.store(false, core::sync::atomic::Ordering::Relaxed);
         if let Some(s) = eski_saat {
@@ -471,7 +492,7 @@ async fn https_sinamasi() {
         }
     }
     // doğru kontrol: sınama bitince normal bağlantı yine çalışmalı
-    match tor_https::el_sikisma_dene(&o, "example.com", "example.com").await {
+    match tor_https::el_sikisma_dene(o, "example.com", "example.com").await {
         Ok(s) => yazdirln!("[görev D] kontrol: doğru ad/saat/kök ile example.com KABUL EDİLDİ ({})", s),
         Err(e) => yazdirln!("[görev D] BAŞARISIZ kontrol: {}", e),
     }

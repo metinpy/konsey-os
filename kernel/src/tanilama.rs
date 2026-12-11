@@ -290,7 +290,7 @@ fn acpi(ofset: u64, rsdp: Option<u64>) {
 
 // ---------------------------------------------------------------- PCI
 
-fn sinif_adi(s: u8, a: u8, arayuz: u8) -> &'static str {
+pub fn sinif_adi(s: u8, a: u8, arayuz: u8) -> &'static str {
     match (s, a) {
         (0x01, 0x08) => "NVMe",
         (0x01, 0x06) => "SATA",

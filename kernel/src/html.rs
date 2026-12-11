@@ -1,0 +1,439 @@
+//! HTML -> düz metin (terminal sayfa görüntüleyici için), numaralı bağlantılar, URL çözümleme.
+//! BİLİNÇLİ SINIRLAR: CSS, JavaScript, formlar, çerçeveler, tablo düzeni yok; yalnızca okunabilir metin ve bağlantılar.
+//! Script/style içeriği atılır, görseller alt metniyle gösterilir. Bu, tarayıcı değil, güvenli bir metin görüntüleyicidir:
+//! sayfadan kod çalıştırılmaz, alt kaynak (görsel/CSS/JS) yüklenmez (parmak izi ve sızıntı yüzeyini küçük tutar).
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub struct Sayfa {
+    pub baslik: String,
+    pub satirlar: Vec<String>,
+    pub baglantilar: Vec<String>,
+}
+
+fn varlik_coz(ad: &str) -> Option<char> {
+    match ad {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "hellip" => Some('.'),
+        "mdash" | "ndash" => Some('-'),
+        "lsquo" | "rsquo" => Some('\''),
+        "ldquo" | "rdquo" => Some('"'),
+        "laquo" => Some('«'),
+        "raquo" => Some('»'),
+        "bull" | "middot" => Some('*'),
+        _ => {
+            let sayi = ad.strip_prefix('#')?;
+            let kod = if let Some(h) = sayi.strip_prefix('x').or_else(|| sayi.strip_prefix('X')) {
+                u32::from_str_radix(h, 16).ok()?
+            } else {
+                sayi.parse().ok()?
+            };
+            char::from_u32(kod)
+        }
+    }
+}
+
+/// `&amp;` gibi varlıkları çözer.
+pub fn varliklari_coz(s: &str) -> String {
+    let mut cikti = String::with_capacity(s.len());
+    let mut kalan = s;
+    while let Some(i) = kalan.find('&') {
+        cikti.push_str(&kalan[..i]);
+        let sonra = &kalan[i + 1..];
+        match sonra.find(';') {
+            Some(j) if j <= 10 && varlik_coz(&sonra[..j]).is_some() => {
+                cikti.push(varlik_coz(&sonra[..j]).unwrap());
+                kalan = &sonra[j + 1..];
+            }
+            _ => {
+                cikti.push('&');
+                kalan = sonra;
+            }
+        }
+    }
+    cikti.push_str(kalan);
+    cikti
+}
+
+fn etiket_adi(t: &str) -> (String, bool) {
+    let t = t.trim_start();
+    let kapanis = t.starts_with('/');
+    let t = t.trim_start_matches('/');
+    let ad: String = t.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    (ad, kapanis)
+}
+
+fn oznitelik(t: &str, ad: &str) -> Option<String> {
+    let kucuk = t.to_ascii_lowercase();
+    let mut ara = 0;
+    while let Some(i) = kucuk[ara..].find(ad) {
+        let bas = ara + i;
+        let onceki_ok = bas == 0 || !kucuk.as_bytes()[bas - 1].is_ascii_alphanumeric();
+        let sonra = t[bas + ad.len()..].trim_start();
+        if onceki_ok && sonra.starts_with('=') {
+            let deger = sonra[1..].trim_start();
+            let (d, _) = match deger.chars().next() {
+                Some(q @ ('"' | '\'')) => {
+                    let ic = &deger[1..];
+                    let son = ic.find(q).unwrap_or(ic.len());
+                    (ic[..son].to_string_(), ())
+                }
+                _ => (deger.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or("").to_string_(), ()),
+            };
+            return Some(varliklari_coz(&d));
+        }
+        ara = bas + ad.len();
+    }
+    None
+}
+
+trait ToStr {
+    fn to_string_(&self) -> String;
+}
+impl ToStr for str {
+    fn to_string_(&self) -> String {
+        String::from(self)
+    }
+}
+
+const BLOK: &[&str] = &[
+    "p", "div", "br", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "tr", "table", "section", "article", "header",
+    "footer", "nav", "blockquote", "hr", "form", "pre", "main", "aside", "dl", "dt", "dd", "figure", "figcaption",
+];
+
+/// HTML'i metne çevirir. `genislik`: satır kaydırma sütunu.
+pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> Sayfa {
+    let mut cikti = String::new();
+    let mut baslik = String::new();
+    let mut baglantilar: Vec<String> = Vec::new();
+    let mut atla: Option<String> = None; // script/style/noscript içindeyken kapanış etiketi
+    let mut baslikta = false;
+    let mut preda = false;
+    let mut aktif_baglanti: Option<usize> = None;
+    let mut bosluk_bekliyor = false;
+    let b = html.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'<' {
+            // yorum
+            if html[i..].starts_with("<!--") {
+                i = html[i..].find("-->").map(|j| i + j + 3).unwrap_or(b.len());
+                continue;
+            }
+            // etiket sonu (tırnaklara dikkat)
+            let mut j = i + 1;
+            let mut tirnak: Option<u8> = None;
+            while j < b.len() {
+                match (tirnak, b[j]) {
+                    (None, b'>') => break,
+                    (None, q @ (b'"' | b'\'')) => tirnak = Some(q),
+                    (Some(q), c) if c == q => tirnak = None,
+                    _ => {}
+                }
+                j += 1;
+            }
+            let etiket = &html[i + 1..j.min(b.len())];
+            i = (j + 1).min(b.len());
+            let (ad, kapanis) = etiket_adi(etiket);
+            if let Some(a) = &atla {
+                if kapanis && &ad == a {
+                    atla = None;
+                }
+                continue;
+            }
+            match ad.as_str() {
+                "script" | "style" | "noscript" | "template" if !kapanis => {
+                    atla = Some(ad);
+                    continue;
+                }
+                "title" => baslikta = !kapanis,
+                "pre" => {
+                    preda = !kapanis;
+                    cikti.push('\n');
+                }
+                "a" => {
+                    if kapanis {
+                        if let Some(n) = aktif_baglanti.take() {
+                            cikti.push_str(&alloc::format!("[{}]", n + 1));
+                        }
+                    } else if let Some(h) = oznitelik(etiket, "href") {
+                        let h = h.trim();
+                        let gecerli = !h.is_empty()
+                            && !h.starts_with('#')
+                            && !h.to_ascii_lowercase().starts_with("javascript:")
+                            && !h.to_ascii_lowercase().starts_with("mailto:")
+                            && !h.to_ascii_lowercase().starts_with("tel:");
+                        if gecerli {
+                            let tam = match taban {
+                                Some((host, yol)) => url_coz(host, yol, h),
+                                None => Some(String::from(h)),
+                            };
+                            if let Some(t) = tam {
+                                baglantilar.push(t);
+                                aktif_baglanti = Some(baglantilar.len() - 1);
+                            }
+                        }
+                    }
+                }
+                "img" if !kapanis => {
+                    if let Some(alt) = oznitelik(etiket, "alt") {
+                        let alt = alt.trim();
+                        if !alt.is_empty() {
+                            cikti.push_str(&alloc::format!(" [görsel: {}] ", alt));
+                        }
+                    }
+                }
+                "li" if !kapanis => {
+                    if !cikti.ends_with('\n') {
+                        cikti.push('\n');
+                    }
+                    cikti.push_str(" * ");
+                    bosluk_bekliyor = false;
+                }
+                "br" => cikti.push('\n'),
+                x if BLOK.contains(&x) => {
+                    let cift = matches!(x, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "blockquote");
+                    if !cikti.ends_with('\n') {
+                        cikti.push('\n');
+                    }
+                    if cift && !cikti.ends_with("\n\n") {
+                        cikti.push('\n');
+                    }
+                    if x == "hr" {
+                        cikti.push_str("--------------------\n");
+                    }
+                    bosluk_bekliyor = false;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // metin: bir sonraki '<'e kadar
+        let j = html[i..].find('<').map(|k| i + k).unwrap_or(b.len());
+        let parca = &html[i..j];
+        i = j;
+        if atla.is_some() {
+            continue;
+        }
+        let parca = varliklari_coz(parca);
+        if baslikta {
+            baslik.push_str(parca.trim());
+            baslik.push(' ');
+            continue;
+        }
+        for c in parca.chars() {
+            if preda {
+                cikti.push(c);
+            } else if c.is_whitespace() {
+                bosluk_bekliyor = true;
+            } else {
+                if bosluk_bekliyor && !cikti.ends_with('\n') && !cikti.is_empty() && !cikti.ends_with(' ') {
+                    cikti.push(' ');
+                }
+                bosluk_bekliyor = false;
+                cikti.push(c);
+            }
+        }
+    }
+    // satır kaydırma
+    let mut satirlar: Vec<String> = Vec::new();
+    let mut bos_sayisi = 0;
+    for mantiksal in cikti.split('\n') {
+        let m = mantiksal.trim_end();
+        if m.trim().is_empty() {
+            bos_sayisi += 1;
+            if bos_sayisi <= 1 && !satirlar.is_empty() {
+                satirlar.push(String::new());
+            }
+            continue;
+        }
+        bos_sayisi = 0;
+        sar(m, genislik.max(20), &mut satirlar);
+    }
+    while satirlar.last().map_or(false, |s| s.is_empty()) {
+        satirlar.pop();
+    }
+    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar }
+}
+
+/// Bir mantıksal satırı sözcük sınırlarında `g` sütuna sarar.
+fn sar(m: &str, g: usize, cikti: &mut Vec<String>) {
+    let girinti: String = m.chars().take_while(|c| *c == ' ').collect();
+    let mut satir = String::new();
+    let mut uzunluk = 0usize;
+    for sozcuk in m.split(' ').filter(|s| !s.is_empty()) {
+        let mut s = sozcuk;
+        let sl = s.chars().count();
+        if uzunluk > 0 && uzunluk + 1 + sl > g {
+            cikti.push(core::mem::take(&mut satir));
+            uzunluk = 0;
+        }
+        if uzunluk == 0 && satir.is_empty() {
+            satir.push_str(&girinti);
+            uzunluk = girinti.chars().count();
+        }
+        // çok uzun sözcük: parçala
+        while s.chars().count() > g.saturating_sub(uzunluk).max(1) && uzunluk + s.chars().count() > g {
+            let al = g.saturating_sub(uzunluk).max(1);
+            let kes: usize = s.char_indices().nth(al).map(|(i, _)| i).unwrap_or(s.len());
+            satir.push_str(&s[..kes]);
+            cikti.push(core::mem::take(&mut satir));
+            uzunluk = 0;
+            s = &s[kes..];
+        }
+        if uzunluk > girinti.chars().count() {
+            satir.push(' ');
+            uzunluk += 1;
+        }
+        satir.push_str(s);
+        uzunluk += s.chars().count();
+    }
+    if !satir.is_empty() {
+        cikti.push(satir);
+    }
+}
+
+// ---------------------------------------------------------------- URL
+
+/// "https://ana/bilgisayar:port/yol?x#parça" -> (ana bilgisayar, port, yol). Şema yoksa https varsayılır.
+/// `http://` ve diğer şemalar yalnızca https'e YÜKSELTİLİR (düz HTTP desteklenmez).
+pub fn url_ayristir(girdi: &str) -> Option<(String, u16, String)> {
+    let g = girdi.trim();
+    let g = if let Some(r) = g.strip_prefix("https://") {
+        r
+    } else if let Some(r) = g.strip_prefix("http://") {
+        r
+    } else if g.contains("://") {
+        return None;
+    } else {
+        g
+    };
+    let g = g.split('#').next().unwrap_or("");
+    let (yetki, yol) = match g.find('/') {
+        Some(i) => (&g[..i], &g[i..]),
+        None => match g.find('?') {
+            Some(i) => (&g[..i], &g[i..]),
+            None => (g, "/"),
+        },
+    };
+    let yol = if yol.starts_with('?') { alloc::format!("/{}", yol) } else { String::from(yol) };
+    let (host, port) = match yetki.rsplit_once(':') {
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => (h, p.parse().ok()?),
+        _ => (yetki, 443u16),
+    };
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), port, yol))
+}
+
+/// Göreli bir bağlantıyı tam URL'ye çevirir. Geçersiz/etkin olmayan şemalar için None.
+pub fn url_coz(host: &str, taban_yol: &str, href: &str) -> Option<String> {
+    let h = href.trim();
+    let kucuk = h.to_ascii_lowercase();
+    if h.is_empty() || h.starts_with('#') || kucuk.starts_with("javascript:") || kucuk.starts_with("mailto:") || kucuk.starts_with("tel:") || kucuk.starts_with("data:") {
+        return None;
+    }
+    if kucuk.starts_with("https://") || kucuk.starts_with("http://") {
+        return Some(String::from(h));
+    }
+    if let Some(r) = h.strip_prefix("//") {
+        return Some(alloc::format!("https://{}", r));
+    }
+    let yol_temiz = taban_yol.split(['?', '#']).next().unwrap_or("/");
+    let h = h.split('#').next().unwrap_or("");
+    let birlesik = if h.starts_with('/') {
+        String::from(h)
+    } else if h.starts_with('?') {
+        alloc::format!("{}{}", yol_temiz, h)
+    } else {
+        let dizin = &yol_temiz[..yol_temiz.rfind('/').map(|i| i + 1).unwrap_or(0)];
+        alloc::format!("{}{}", dizin, h)
+    };
+    // . ve .. parçalarını çöz
+    let (yol, sorgu) = match birlesik.split_once('?') {
+        Some((y, s)) => (y, Some(s)),
+        None => (birlesik.as_str(), None),
+    };
+    let mut parcalar: Vec<&str> = Vec::new();
+    for p in yol.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parcalar.pop();
+            }
+            x => parcalar.push(x),
+        }
+    }
+    let mut son = String::from("/");
+    son.push_str(&parcalar.join("/"));
+    if yol.ends_with('/') && !son.ends_with('/') {
+        son.push('/');
+    }
+    if let Some(s) = sorgu {
+        son.push('?');
+        son.push_str(s);
+    }
+    Some(alloc::format!("https://{}{}", host, son))
+}
+
+/// Yanıt gövdesini metne çevirir: UTF-8 (hatalıysa kayıplı) veya ISO-8859-9/Windows-1254 (Türkçe) ve Latin-1.
+pub fn metin_coz(bayt: &[u8], icerik_turu: &str) -> String {
+    let t = icerik_turu.to_ascii_lowercase();
+    if t.contains("8859-9") || t.contains("1254") || t.contains("latin5") {
+        return bayt
+            .iter()
+            .map(|&b| match b {
+                0xD0 => 'Ğ',
+                0xDD => 'İ',
+                0xDE => 'Ş',
+                0xF0 => 'ğ',
+                0xFD => 'ı',
+                0xFE => 'ş',
+                x => x as char,
+            })
+            .collect();
+    }
+    if t.contains("8859-1") || t.contains("latin1") {
+        return bayt.iter().map(|&b| b as char).collect();
+    }
+    String::from_utf8_lossy(bayt).into_owned()
+}
+
+/// Açılış sınaması.
+pub fn sinama() -> bool {
+    let varlik = varliklari_coz("a &amp; b &lt;c&gt; &#65;&#x42; &bilinmeyen; &") == "a & b <c> AB &bilinmeyen; &";
+    let sayfa = metne_cevir(
+        "<html><head><title>Başlık</title><style>p{color:red}</style></head><body><h1>Merhaba</h1><p>İlk   paragraf <a href=\"/yol\">bağlantı</a> burada.</p><script>alert(1)</script><ul><li>bir</li><li>iki</li></ul></body></html>",
+        40,
+        Some(("ornek.org", "/a/b.html")),
+    );
+    let metin = sayfa.satirlar.join("\n");
+    let html_tamam = sayfa.baslik == "Başlık"
+        && metin.contains("Merhaba")
+        && metin.contains("İlk paragraf bağlantı[1] burada.")
+        && metin.contains(" * bir")
+        && !metin.contains("alert")
+        && !metin.contains("color")
+        && sayfa.baglantilar.len() == 1
+        && sayfa.baglantilar[0] == "https://ornek.org/yol";
+    let url = url_ayristir("http://Ornek.ORG:8443/a/b?x=1#f") == Some((String::from("ornek.org"), 8443, String::from("/a/b?x=1")))
+        && url_ayristir("ornek.org") == Some((String::from("ornek.org"), 443, String::from("/")))
+        && url_ayristir("ftp://x.org").is_none()
+        && url_coz("o.org", "/a/b/c.html", "../d.html").as_deref() == Some("https://o.org/a/d.html")
+        && url_coz("o.org", "/a/b/c.html", "x.html").as_deref() == Some("https://o.org/a/b/x.html")
+        && url_coz("o.org", "/a/b/c.html", "/k").as_deref() == Some("https://o.org/k")
+        && url_coz("o.org", "/a", "//baska.org/z").as_deref() == Some("https://baska.org/z")
+        && url_coz("o.org", "/a", "javascript:void(0)").is_none();
+    let mut sarilmis = Vec::new();
+    sar("bir iki üç dört beş", 9, &mut sarilmis);
+    let sarma = sarilmis.len() == 3 && sarilmis[0] == "bir iki" && sarilmis[1] == "üç dört";
+    varlik && html_tamam && url && sarma
+}

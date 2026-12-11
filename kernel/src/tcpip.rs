@@ -61,6 +61,16 @@ pub fn sizinti_denemesi() -> (usize, u64) {
     (cerceveler.len(), crate::cikis::DUSEN.load(Ordering::Relaxed) - once)
 }
 
+/// Edinilmiş IPv4 adresi (DHCP).
+pub fn adres() -> Option<Ipv4Cidr> {
+    YIGIN.lock().as_ref().and_then(|y| y.adres)
+}
+
+/// Aygıtın (rastgele) MAC adresi.
+pub fn mac() -> Option<[u8; 6]> {
+    YIGIN.lock().as_ref().map(|y| y.cihaz.mac)
+}
+
 /// Yığını bir adım ilerletir (yürütücü her turda çağırır).
 pub fn yokla() {
     let mut koruma = YIGIN.lock();

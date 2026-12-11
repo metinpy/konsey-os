@@ -32,9 +32,57 @@ pub async fn el_sikisma_dene(o: &Onyukleme, baglanti_adresi: &str, dogrulama_adi
     }
 }
 
+impl Yanit {
+    /// Başlık değeri (büyük/küçük harf duyarsız), ör. "content-type".
+    pub fn baslik(&self, ad: &str) -> Option<&str> {
+        self.basliklar.lines().skip(1).find_map(|l| {
+            let (a, d) = l.split_once(':')?;
+            if a.trim().eq_ignore_ascii_case(ad) {
+                Some(d.trim())
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn durum_kodu(&self) -> u16 {
+        self.durum.split_whitespace().nth(1).and_then(|k| k.parse().ok()).unwrap_or(0)
+    }
+}
+
+/// Tam bir URL'yi (`https://...`; `http://` https'e yükseltilir) getirir; en çok 5 yönlendirmeyi izler. Her adım
+/// YENİ bir devredir. Döner: (son yanıt, son URL). Yalnızca https yönlendirmeleri izlenir.
+pub async fn getir_yonlendirmeli(o: &Onyukleme, url: &str) -> Result<(Yanit, String), String> {
+    let mut simdiki = String::from(url);
+    for _ in 0..6 {
+        let (host, port, yol) = crate::html::url_ayristir(&simdiki).ok_or_else(|| format!("geçersiz adres: {}", simdiki))?;
+        let y = crate::gorev::zaman_asimi(120_000, https_getir_port(o, &host, port, &yol))
+            .await
+            .ok_or_else(|| String::from("sayfa getirme zaman aşımı (120 sn)"))??;
+        let kod = y.durum_kodu();
+        if matches!(kod, 301 | 302 | 303 | 307 | 308) {
+            let konum = y.baslik("location").ok_or_else(|| String::from("yönlendirme var ama Location başlığı yok"))?;
+            let tam = crate::html::url_coz(&host, &yol, konum).ok_or_else(|| format!("yönlendirme hedefi geçersiz: {}", konum))?;
+            if tam.to_ascii_lowercase().starts_with("http://") {
+                // düz HTTP'ye DÜŞÜRME yok: https'e yükselt
+                simdiki = format!("https://{}", &tam[7..]);
+            } else {
+                simdiki = tam;
+            }
+            continue;
+        }
+        return Ok((y, format!("https://{}{}{}", host, if port == 443 { String::new() } else { format!(":{}", port) }, yol)));
+    }
+    Err(String::from("çok fazla yönlendirme"))
+}
+
 /// `https://ana_bilgisayar<yol>` adresini Tor üzerinden getirir. Sertifika doğrulanamazsa Err döner.
 pub async fn https_getir(o: &Onyukleme, ana_bilgisayar: &str, yol: &str) -> Result<Yanit, String> {
-    let akis = tor_akis::tor_baglan(o, ana_bilgisayar, 443).await?;
+    https_getir_port(o, ana_bilgisayar, 443, yol).await
+}
+
+pub async fn https_getir_port(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &str) -> Result<Yanit, String> {
+    let akis = tor_akis::tor_baglan(o, ana_bilgisayar, port).await?;
     let mut t = tls::baglan_web(akis, ana_bilgisayar).await.map_err(|e| format!("TLS/sertifika: {:?}", e))?;
     let istek = format!(
         "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",

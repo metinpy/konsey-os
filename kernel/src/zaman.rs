@@ -120,10 +120,30 @@ pub fn guvenilir_simdi() -> Option<u64> {
     Some(taban + (crate::gorev::simdi_ms() - GUV_TABAN_MS.load(SeqCst)) / 1000)
 }
 
+/// Unix zamanını "YYYY-AA-GG SS:DD:SS UTC" olarak yazar.
+pub fn tarih_yaz(unix: u64) -> alloc::string::String {
+    let gun = (unix / 86400) as i64;
+    let sn = unix % 86400;
+    let z = gun + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    alloc::format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, m, d, sn / 3600, sn % 3600 / 60, sn % 60)
+}
+
 /// Kendi kendini sınama: bilinen tarihler.
 pub fn sinama() -> bool {
     unix_zaman(1970, 1, 1, 0, 0, 0) == 0
         && unix_zaman(2000, 3, 1, 0, 0, 0) == 951_868_800
         && tarih_ayristir("2026-12-11 00:00:00") == Some(1_796_947_200)
         && tarih_ayristir("2026-13-11 00:00:00").is_none()
+        && tarih_yaz(1_796_947_200) == "2026-12-11 00:00:00 UTC"
 }

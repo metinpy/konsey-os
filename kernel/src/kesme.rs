@@ -3,7 +3,8 @@
 //! yalnızca sayaç artırır, tuş tamponuna yazar veya seri porta hata basar.
 use crate::gdt;
 use core::sync::atomic::{AtomicU64, Ordering};
-use pc_keyboard::{layouts, DecodedKey, HandleControl, PS2Keyboard, ScancodeSet1};
+use crate::klavye::{self, Tus, TurkceQ};
+use pc_keyboard::{HandleControl, PS2Keyboard, ScancodeSet1};
 use pic8259::ChainedPics;
 use spin::{LazyLock as Lazy, Mutex};
 use x86_64::instructions::interrupts;
@@ -116,30 +117,30 @@ extern "x86-interrupt" fn zamanlayici(_cerceve: InterruptStackFrame) {
     unsafe { PICLER.lock().notify_end_of_interrupt(ZAMANLAYICI) };
 }
 
-static KLAVYE_COZUCU: Lazy<Mutex<PS2Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::new(|| {
-    Mutex::new(PS2Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore))
+static KLAVYE_COZUCU: Lazy<Mutex<PS2Keyboard<TurkceQ, ScancodeSet1>>> = Lazy::new(|| {
+    Mutex::new(PS2Keyboard::new(ScancodeSet1::new(), TurkceQ, HandleControl::Ignore))
 });
 
-const TAMPON_BOYUTU: usize = 64;
+const TAMPON_BOYUTU: usize = 128;
 
 struct Halka {
-    veri: [char; TAMPON_BOYUTU],
+    veri: [Tus; TAMPON_BOYUTU],
     bas: usize,
     son: usize,
 }
 
-static TUS_TAMPONU: Mutex<Halka> = Mutex::new(Halka { veri: ['\0'; TAMPON_BOYUTU], bas: 0, son: 0 });
+static TUS_TAMPONU: Mutex<Halka> = Mutex::new(Halka { veri: [Tus::Esc; TAMPON_BOYUTU], bas: 0, son: 0 });
 
 extern "x86-interrupt" fn klavye(_cerceve: InterruptStackFrame) {
     let tarama: u8 = unsafe { Port::new(0x60).read() };
     let mut k = KLAVYE_COZUCU.lock();
     if let Ok(Some(olay)) = k.add_byte(tarama) {
-        if let Some(DecodedKey::Unicode(c)) = k.process_keyevent(olay) {
+        if let Some(tus) = k.process_keyevent(olay).and_then(klavye::tus_cevir) {
             let mut t = TUS_TAMPONU.lock();
             let sonraki = (t.son + 1) % TAMPON_BOYUTU;
             if sonraki != t.bas {
                 let s = t.son;
-                t.veri[s] = c;
+                t.veri[s] = tus;
                 t.son = sonraki;
             } // tampon doluysa tuş atılır
         }
@@ -160,7 +161,7 @@ pub fn zamanlayici_calisiyor() -> bool {
 }
 
 /// Tampondaki bir sonraki tuşu döndürür (yoksa None). Kesmeler kapatılarak kilitlenme önlenir.
-pub fn tus_oku() -> Option<char> {
+pub fn tus_oku() -> Option<Tus> {
     interrupts::without_interrupts(|| {
         let mut t = TUS_TAMPONU.lock();
         if t.bas == t.son {

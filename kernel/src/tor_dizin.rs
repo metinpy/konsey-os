@@ -37,7 +37,13 @@ pub async fn yedekten_getir(yol: &str, en_fazla: usize) -> Result<(Vec<u8>, [u8;
     for (ip, port, rsa) in hedefler.into_iter().take(14) {
         // yalnızca çekirdeğe SABİTLENMİŞ röleler: çıkış filtresine kaydedilir
         crate::cikis::izin_ver(ip, port);
-        match hizli_getir(ip, port, &rsa, yol, en_fazla).await {
+        // yanıt vermeyen bir kaynak açılışı sonsuza dek bekletmez; büyük belgeler (uzlaşı) için süre uzun
+        let sure = if en_fazla > 1024 * 1024 { 150_000 } else { 45_000 };
+        let sonuc = match crate::gorev::zaman_asimi(sure, hizli_getir(ip, port, &rsa, yol, en_fazla)).await {
+            Some(s) => s,
+            None => Err(String::from("zaman aşımı")),
+        };
+        match sonuc {
             Ok(g) => return Ok((g, ip)),
             Err(e) => {
                 crate::yazdirln!("[açılış]   {}.{}.{}.{}:{} başarısız: {}", ip[0], ip[1], ip[2], ip[3], port, e);
