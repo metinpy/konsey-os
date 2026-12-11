@@ -7,3 +7,5 @@ ag.pcap
 sunucu.log
 OVMF_VARS.fd
 t7/
+target_tani/
+tanilama_ekran_*.png

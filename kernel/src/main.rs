@@ -51,6 +51,7 @@ mod kesme;
 mod pci;
 mod rng;
 mod seri;
+mod tanilama;
 mod tcpip;
 mod tls;
 mod tor;
@@ -102,8 +103,11 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     kesme::baslat();
     x86_64::instructions::interrupts::int3();
     yazdirln!("[tamam] GDT/IDT yüklendi, breakpoint istisnası işlendi");
-    kesme::kesmeleri_ac();
-    yazdirln!("[tamam] Zamanlayıcı {} Hz, klavye kesmesi açık", kesme::PIT_HZ);
+    #[cfg(not(feature = "tanilama"))]
+    {
+        kesme::kesmeleri_ac();
+        yazdirln!("[tamam] Zamanlayıcı {} Hz, klavye kesmesi açık", kesme::PIT_HZ);
+    }
 
     // ---- Aşama 3: bellek
     let bolgeler: &'static MemoryRegions = &bilgi.memory_regions;
@@ -138,6 +142,9 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     let mut ayirici = unsafe { bellek::KareAyirici::yeni(bolgeler) };
     bellek::yigin_baslat(&mut esleyici, &mut ayirici).expect("yığın başlatılamadı");
     yazdirln!("[tamam] Çekirdek yığını hazır: {} KiB", bellek::YIGIN_BOYUTU / 1024);
+
+    #[cfg(feature = "tanilama")]
+    tanilama::calistir(ofset, bilgi.rsdp_addr.into_option(), bolgeler, &mut esleyici, &mut ayirici);
 
     // ---- Kesme yolu: UEFI düzenlerinde eski PIC kesmeleri işlemciye ulaşmayabilir (LINT0 maskeli)
     match apic::sanal_kablo_ac(&mut esleyici, &mut ayirici) {

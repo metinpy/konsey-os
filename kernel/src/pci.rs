@@ -12,13 +12,14 @@ pub struct Aygit {
     pub urun: u16,
     pub sinif: u8,
     pub alt_sinif: u8,
+    pub arayuz: u8,
 }
 
 fn adres(y: u8, a: u8, i: u8, ofs: u8) -> u32 {
     0x8000_0000 | (y as u32) << 16 | (a as u32) << 11 | (i as u32) << 8 | (ofs as u32 & 0xFC)
 }
 
-fn oku32(y: u8, a: u8, i: u8, ofs: u8) -> u32 {
+pub fn oku32(y: u8, a: u8, i: u8, ofs: u8) -> u32 {
     unsafe {
         Port::<u32>::new(0xCF8).write(adres(y, a, i, ofs));
         Port::<u32>::new(0xCFC).read()
@@ -34,7 +35,7 @@ fn yaz32(y: u8, a: u8, i: u8, ofs: u8, deger: u32) {
 
 pub fn tara() -> Vec<Aygit> {
     let mut sonuc = Vec::new();
-    for yol in 0..=7u8 {
+    for yol in 0..=255u8 {
         for aygit in 0..32u8 {
             let ilk = oku32(yol, aygit, 0, 0);
             if ilk & 0xFFFF == 0xFFFF {
@@ -56,6 +57,7 @@ pub fn tara() -> Vec<Aygit> {
                     urun: (v >> 16) as u16,
                     sinif: (sinif >> 24) as u8,
                     alt_sinif: (sinif >> 16) as u8,
+                    arayuz: (sinif >> 8) as u8,
                 });
             }
         }
