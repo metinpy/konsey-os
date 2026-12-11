@@ -188,6 +188,17 @@ pub async fn baglan(
 }
 
 impl Baglanti {
+    /// Doğrulanmış bağlantıda bir hücre gönderir (4 baytlık devre kimliği).
+    pub async fn hucre_gonder(&mut self, h: &Hucre) -> Result<(), Hata> {
+        let b = hucre_kodla(h, 4)?;
+        self.tls.yaz_hepsi(&b).await?;
+        Ok(())
+    }
+
+    pub async fn hucre_al(&mut self) -> Result<Hucre, Hata> {
+        hucre_oku(&mut self.tls, &mut self.tampon, 4).await
+    }
+
     pub async fn kapat(self) {
         self.tls.kapat().await;
     }
