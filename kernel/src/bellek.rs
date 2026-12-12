@@ -12,7 +12,14 @@ use x86_64::structures::paging::{
 use x86_64::{PhysAddr, VirtAddr};
 
 pub const YIGIN_BASI: usize = 0x_4444_4444_0000;
-pub const YIGIN_BOYUTU: usize = 96 * 1024 * 1024; // 96 MiB (video kareleri ve dosyası; uzlaşı belgesi ~3,5 MB, ayrıştırılmış röle listesi vb.)
+/// Yığın, kullanılabilir belleğin yarısıdır; bu sınırlar içinde (büyük pay video kareleri ve dosyası içindir).
+const YIGIN_EN_AZ: usize = 32 * 1024 * 1024;
+const YIGIN_EN_COK: usize = 192 * 1024 * 1024;
+static YIGIN_BOYU: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn yigin_boyu() -> usize {
+    YIGIN_BOYU.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 /// Serbest bırakılan belleği sıfırlayan genel ayırıcı.
 pub struct SifirlayanAyirici(LockedHeap);
@@ -23,10 +30,10 @@ unsafe impl GlobalAlloc for SifirlayanAyirici {
     }
 
     unsafe fn dealloc(&self, isaretci: *mut u8, yerlesim: Layout) {
-        // Sıfırlama, ayırıcıya geri verilmeden ÖNCE yapılır.
-        for i in 0..yerlesim.size() {
-            core::ptr::write_volatile(isaretci.add(i), 0);
-        }
+        // Sıfırlama, ayırıcıya geri verilmeden ÖNCE yapılır. Toplu yazma (bayt bayt yazmaktan çok daha hızlı); ardından
+        // gelen boş asm bloğu belleği "okuyor" sayıldığı için derleyici bu yazmayı ölü depo diye atamaz.
+        core::ptr::write_bytes(isaretci, 0, yerlesim.size());
+        core::arch::asm!("/* {0} */", in(reg) isaretci, options(nostack, preserves_flags));
         self.0.dealloc(isaretci, yerlesim)
     }
 }
@@ -38,7 +45,7 @@ static AYIRICI: SifirlayanAyirici = SifirlayanAyirici(LockedHeap::empty());
 /// (ayırıcının kendi bağlı listesi de silinir): çağıran, bundan sonra ayırma/serbest bırakma yapmamalıdır.
 pub fn yigin_sil() {
     let bas = YIGIN_BASI as *mut u64;
-    for i in 0..(YIGIN_BOYUTU / 8) {
+    for i in 0..(yigin_boyu() / 8) {
         unsafe { core::ptr::write_volatile(bas.add(i), 0) };
     }
 }
@@ -112,19 +119,30 @@ impl KareAyirici {
 
 unsafe impl FrameAllocator<Size4KiB> for KareAyirici {
     fn allocate_frame(&mut self) -> Option<PhysFrame> {
-        let kare = self.kullanilabilir_kareler().nth(self.sonraki);
+        let mut n = self.sonraki as u64;
         self.sonraki += 1;
-        kare
+        for b in self.bolgeler.iter().filter(|b| b.kind == MemoryRegionKind::Usable) {
+            // `bitisik` ile aynı sıra: başlangıçtan 4096'şar adım
+            let adet = (b.end - b.start).div_ceil(4096);
+            if n < adet {
+                return Some(PhysFrame::containing_address(PhysAddr::new(b.start + n * 4096)));
+            }
+            n -= adet;
+        }
+        None
     }
 }
 
 pub fn yigin_baslat(
     esleyici: &mut impl Mapper<Size4KiB>,
     ayirici: &mut impl FrameAllocator<Size4KiB>,
+    kullanilabilir: u64,
 ) -> Result<(), MapToError<Size4KiB>> {
+    let boy = (kullanilabilir as usize / 2).clamp(YIGIN_EN_AZ, YIGIN_EN_COK) & !0xFFF;
+    YIGIN_BOYU.store(boy, core::sync::atomic::Ordering::Relaxed);
     let sayfalar = {
         let bas = VirtAddr::new(YIGIN_BASI as u64);
-        let son = bas + YIGIN_BOYUTU as u64 - 1u64;
+        let son = bas + boy as u64 - 1u64;
         Page::range_inclusive(Page::containing_address(bas), Page::containing_address(son))
     };
     for sayfa in sayfalar {
@@ -132,7 +150,7 @@ pub fn yigin_baslat(
         let bayraklar = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
         unsafe { esleyici.map_to(sayfa, kare, bayraklar, ayirici)?.flush() };
     }
-    unsafe { AYIRICI.0.lock().init(YIGIN_BASI as *mut u8, YIGIN_BOYUTU) };
+    unsafe { AYIRICI.0.lock().init(YIGIN_BASI as *mut u8, boy) };
     Ok(())
 }
 

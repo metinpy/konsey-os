@@ -20,8 +20,6 @@ pub struct Yanit {
 }
 
 const EN_FAZLA: usize = 2 * 1024 * 1024;
-/// `.mp4` ile biten adresler için indirme sınırı.
-pub const EN_FAZLA_VIDEO: usize = 16 * 1024 * 1024;
 const KULLANICI_AJANI: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
 
 /// SINAMA: `baglanti_adresi:443`'e Tor üzerinden bağlanır, ama sertifikayı `dogrulama_adi` adına göre doğrular.
@@ -164,9 +162,7 @@ pub async fn istek_yonlendirmeli(o: &Onyukleme, url: &str, metot: &str, govde: O
         let mut y: Option<Yanit> = None;
         let mut son_hata = String::new();
         for deneme in 1..=3 {
-            let video = yol.split('?').next().unwrap_or("").to_ascii_lowercase().ends_with(".mp4");
-            let (sinir, sure) = if video { (EN_FAZLA_VIDEO, 600_000) } else { (EN_FAZLA, 120_000) };
-            let sonuc = crate::gorev::zaman_asimi(sure, istek_ic(o, &host, port, &yol, &metot, govde.as_deref(), true, sinir)).await;
+            let sonuc = crate::gorev::zaman_asimi(120_000, https_istek(o, &host, port, &yol, &metot, govde.as_deref())).await;
             match sonuc {
                 Some(Ok(r)) => {
                     y = Some(r);
@@ -232,6 +228,94 @@ pub async fn resim_getir(o: &Onyukleme, url: &str, en_fazla: usize) -> Option<Ve
         }
     }
     None
+}
+
+/// Gövdeyi geldikçe `al`a veren GET (video için). `al(parça, toplam_boy)` `false` dönerse indirme kesilir.
+/// Sunucu 60 saniye veri göndermezse hata. Döner: toplam boy bildirildiyse gövde eksiksiz geldi mi.
+pub async fn akis_getir(o: &Onyukleme, url: &str, mut al: impl FnMut(&[u8], Option<usize>) -> bool) -> Result<(), String> {
+    let mut simdiki = String::from(url);
+    for _ in 0..6 {
+        let (host, port, yol) = crate::html::url_ayristir(&simdiki).ok_or_else(|| format!("geçersiz adres: {}", simdiki))?;
+        let akis = crate::gorev::zaman_asimi(90_000, tor_akis::tor_baglan(o, &host, port)).await.ok_or("bağlantı zaman aşımı")??;
+        let mut t = crate::gorev::zaman_asimi(60_000, tls::baglan_web(akis, &host)).await.ok_or("TLS zaman aşımı")?.map_err(|e| format!("TLS/sertifika: {:?}", e))?;
+        let mut istek = format!(
+            "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: identity\r\n",
+            yol, host, KULLANICI_AJANI
+        );
+        if let Some(c) = cerez_header(&host) {
+            istek.push_str(&format!("Cookie: {}\r\n", c));
+        }
+        istek.push_str("Connection: close\r\n\r\n");
+        t.yaz_hepsi(istek.as_bytes()).await.map_err(|e| format!("yazma: {:?}", e))?;
+
+        let mut bas: Vec<u8> = Vec::new();
+        let mut tampon = [0u8; 4096];
+        let mut toplam: Option<usize> = None;
+        let mut gelen = 0usize;
+        let mut govdede = false;
+        let mut yeni_adres = None;
+        loop {
+            let n = match crate::gorev::zaman_asimi(60_000, t.oku(&mut tampon)).await {
+                None => return Err(String::from("sunucu 60 sn veri göndermedi")),
+                Some(Ok(n)) => n,
+                Some(Err(e)) if !govdede => return Err(format!("okuma: {:?}", e)),
+                Some(Err(_)) => 0,
+            };
+            if n == 0 {
+                break;
+            }
+            if govdede {
+                gelen += n;
+                if !al(&tampon[..n], toplam) {
+                    break;
+                }
+            } else {
+                bas.extend_from_slice(&tampon[..n]);
+                let Some(son) = bas.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    if bas.len() > 64 * 1024 {
+                        return Err(String::from("HTTP başlığı çok uzun"));
+                    }
+                    continue;
+                };
+                let basliklar = String::from_utf8_lossy(&bas[..son]).into_owned();
+                let durum = basliklar.lines().next().unwrap_or("").into();
+                let y = Yanit { durum, basliklar, govde: Vec::new() };
+                for c in y.basliklar_hepsi("set-cookie") {
+                    cerez_kaydet(&host, c);
+                }
+                match y.durum_kodu() {
+                    200 => {}
+                    301 | 302 | 303 | 307 | 308 => {
+                        let konum = y.baslik("location").ok_or("yönlendirme hedefi yok")?;
+                        yeni_adres = crate::html::url_coz(&host, &yol, konum);
+                        break;
+                    }
+                    k => return Err(format!("HTTP {}", k)),
+                }
+                toplam = y.baslik("content-length").and_then(|v| v.parse().ok());
+                govdede = true;
+                let ilk = &bas[son + 4..];
+                gelen += ilk.len();
+                if !al(ilk, toplam) {
+                    break;
+                }
+            }
+            if toplam.is_some_and(|t| gelen >= t) {
+                break;
+            }
+        }
+        t.kapat().await;
+        match yeni_adres {
+            Some(a) => simdiki = match a.strip_prefix("http://") {
+                Some(k) => format!("https://{}", k),
+                None => a,
+            },
+            None if !govdede => return Err(String::from("HTTP başlığı gelmedi")),
+            None if toplam.is_some_and(|t| gelen < t) => return Err(String::from("bağlantı erken kapandı")),
+            None => return Ok(()),
+        }
+    }
+    Err(String::from("çok fazla yönlendirme"))
 }
 
 #[allow(clippy::too_many_arguments)]

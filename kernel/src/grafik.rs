@@ -181,8 +181,14 @@ impl<'a> Tuval<'a> {
             if son > self.tampon.len() {
                 break;
             }
-            for piksel in self.tampon[ofs..son].chunks_exact_mut(bpp) {
-                piksel.copy_from_slice(&v[..bpp]);
+            if bpp == 4 {
+                for piksel in self.tampon[ofs..son].chunks_exact_mut(4) {
+                    piksel.copy_from_slice(&v);
+                }
+            } else {
+                for piksel in self.tampon[ofs..son].chunks_exact_mut(bpp) {
+                    piksel.copy_from_slice(&v[..bpp]);
+                }
             }
         }
     }
@@ -269,9 +275,18 @@ impl<'a> Tuval<'a> {
                 }
                 let o = (yy as usize * self.bilgi.stride + x) * bpp;
                 let Some(hedef) = self.tampon.get_mut(o..o + gorunen * bpp) else { break };
-                for (d, p) in hedef.chunks_exact_mut(bpp).zip(rgb_[j * g * 3..].chunks_exact(3)) {
-                    let v = if bgr { [p[2], p[1], p[0], 0] } else { [p[0], p[1], p[2], 0] };
-                    d.copy_from_slice(&v[..bpp]);
+                let kaynak = rgb_[j * g * 3..].chunks_exact(3);
+                if bpp == 4 {
+                    // sabit boyutlu yazma: piksel başına tek depo (değişken boyutlu kopya her pikselde işlev çağırır)
+                    for (d, p) in hedef.chunks_exact_mut(4).zip(kaynak) {
+                        let v = if bgr { [p[2], p[1], p[0], 0] } else { [p[0], p[1], p[2], 0] };
+                        d.copy_from_slice(&v);
+                    }
+                } else {
+                    for (d, p) in hedef.chunks_exact_mut(bpp).zip(kaynak) {
+                        let v = if bgr { [p[2], p[1], p[0], 0] } else { [p[0], p[1], p[2], 0] };
+                        d.copy_from_slice(&v[..bpp]);
+                    }
                 }
                 self.kirli.ekle(x, yy as usize, gorunen, 1);
             }

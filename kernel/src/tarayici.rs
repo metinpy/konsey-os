@@ -383,7 +383,86 @@ async fn sonraki_resim() -> bool {
 // ------------------------------------------------------------------------------------------------ video
 
 const ORNEK_ADRESI: &str = "konsey:video";
+/// Aynı örnek, ağdan iniyormuş gibi parça parça verilir (inerken oynatmayı ağsız denemek için).
+const ORNEK_AKIS_ADRESI: &str = "konsey:video-akis";
 static ORNEK_VIDEO: &[u8] = include_bytes!("../varlik/ornek.mp4");
+/// İndirilen video en çok bu kadar olabilir (tamamı RAM'de tutulur).
+const EN_COK_VIDEO: usize = 48 * 1024 * 1024;
+
+/// İndirme görevi ile oynatıcının paylaştığı tampon. `no` değişirse eski indirme bırakılır.
+struct Akis {
+    veri: Vec<u8>,
+    toplam: Option<usize>,
+    bitti: bool,
+    hata: Option<String>,
+    no: u32,
+}
+
+static AKIS: Mutex<Akis> = Mutex::new(Akis { veri: Vec::new(), toplam: None, bitti: false, hata: None, no: 0 });
+
+/// Önceki videoyu (ve sürüyorsa indirmesini) bırakır; yeni akışın numarasını döndürür.
+fn akis_sifirla() -> u32 {
+    let mut a = AKIS.lock();
+    a.veri = Vec::new();
+    a.toplam = None;
+    a.bitti = false;
+    a.hata = None;
+    a.no = a.no.wrapping_add(1);
+    a.no
+}
+
+/// İndirilen parçayı tampona ekler; `false`: indirme kesilsin.
+fn akis_ekle(no: u32, parca: &[u8], toplam: Option<usize>) -> bool {
+    let mut a = AKIS.lock();
+    if a.no != no {
+        return false;
+    }
+    a.toplam = toplam;
+    let gereken = toplam.unwrap_or(0).max(a.veri.len() + parca.len());
+    let fazla = gereken.saturating_sub(a.veri.len());
+    if gereken > EN_COK_VIDEO || a.veri.try_reserve(fazla).is_err() {
+        a.hata = Some(format!("video çok büyük (en çok {} MB)", EN_COK_VIDEO / (1024 * 1024)));
+        return false;
+    }
+    a.veri.extend_from_slice(parca);
+    true
+}
+
+fn akis_bitir(no: u32, hata: Option<String>) {
+    let mut a = AKIS.lock();
+    if a.no == no {
+        a.bitti = true;
+        if a.hata.is_none() {
+            a.hata = hata;
+        }
+    }
+}
+
+/// Video adresini Tor üzerinden indirir; yeni bir sayfaya geçilirse (ya da pencere başka videoya dönerse) bırakır.
+async fn indir(o: alloc::sync::Arc<crate::tor_dizin::Onyukleme>, url: String, no: u32) {
+    let _kilit = ag_kilidi().await;
+    let sonuc = {
+        let mut f = core::pin::pin!(tor_https::akis_getir(&o, &url, |p, t| akis_ekle(no, p, t)));
+        core::future::poll_fn(|cx| {
+            if AKIS.lock().no != no {
+                return core::task::Poll::Ready(Ok(())); // vazgeçildi: bağlantı bırakılır
+            }
+            core::future::Future::poll(f.as_mut(), cx)
+        })
+        .await
+    };
+    akis_bitir(no, sonuc.err());
+}
+
+async fn ornek_akit(no: u32) {
+    for p in ORNEK_VIDEO.chunks(ORNEK_VIDEO.len() / 80 + 1) {
+        gorev::uyku_ms(100).await;
+        if !akis_ekle(no, p, Some(ORNEK_VIDEO.len())) {
+            return;
+        }
+    }
+    akis_bitir(no, None);
+}
 
 /// Tarayıcı penceresi öndeyken oynatılır; değilse video durur (görünmeyen kare çözülmez).
 static GORUNUR: AtomicBool = AtomicBool::new(false);
@@ -405,7 +484,10 @@ pub fn video_dugme() -> bool {
 }
 
 struct Oynatma {
-    oy: video::Oynatici,
+    /// Dosya başlığı (moov) henüz gelmediyse None.
+    oy: Option<video::Oynatici>,
+    no: u32,
+    ad: String,
     sayfa_no: u32,
     /// Saat: `simdi_ms - baslangic` = videodaki konum.
     baslangic: u64,
@@ -413,43 +495,107 @@ struct Oynatma {
     durdu: bool,
     bitti: bool,
     sirada: Option<(u64, video::YuvFrame)>,
-    /// Çözme ve çevirme süreleri (günlük için).
     kare: u32,
-    calisma_ms: u64,
-    /// Günlük için: çözme ve RGB çevirme süreleri, ilk karenin anı.
-    cozme_ms: u64,
-    cevirme_ms: u64,
     ilk_an: u64,
+    /// İndirme beklerken son durum yazısının anı.
+    son_bilgi: u64,
 }
 
 fn sure_yaz(ms: u64) -> String {
     format!("{:02}:{:02}", ms / 60_000, ms / 1000 % 60)
 }
 
-/// Videoyu sayfaya yerleştirir ve oynatmaya hazırlar.
-fn video_baslat(veri: Vec<u8>, ad: &str) -> Result<Oynatma, &'static str> {
-    let v = video::Video::ac(veri)?;
-    crate::seri_yazdirln!("[tarayici] video {}x{} {} kare {} ms", v.g, v.y, v.kare_sayisi(), v.sure_ms);
+/// Boş video sayfasını açar; kareler `AKIS`tan geldikçe oynatılır.
+fn video_sayfasi(no: u32, ad: &str) -> Oynatma {
     let mut t = TARAYICI.lock();
     goster(&mut t, "", "", "/");
-    t.baslik = format!("Video {}x{}", v.g, v.y);
+    t.baslik = "Video".to_string();
     t.video = Some(resim::Resim { g: 0, y: 0, rgb: Vec::new() });
     t.video_duraklat = false;
     t.video_bastan = false;
-    t.durum = ad.to_string();
+    t.durum = format!("İndiriliyor: {}", ad);
     t.yukleniyor = false;
     t.surum += 1;
-    Ok(Oynatma { oy: video::Oynatici::yeni(v), sayfa_no: t.sayfa_no, baslangic: gorev::simdi_ms(), konum: 0, durdu: false, bitti: false, sirada: None, kare: 0, calisma_ms: 0, cozme_ms: 0, cevirme_ms: 0, ilk_an: 0 })
+    Oynatma { oy: None, no, ad: ad.to_string(), sayfa_no: t.sayfa_no, baslangic: 0, konum: 0, durdu: true, bitti: false, sirada: None, kare: 0, ilk_an: 0, son_bilgi: 0 }
 }
 
 impl Oynatma {
     fn durum_yaz(&self, t: &mut Tarayici, ne: &str) {
-        t.durum = format!("{}  {} / {}   (Boşluk: {})", ne, sure_yaz(self.konum), sure_yaz(self.oy.video.sure_ms), if t.video_duraklat || self.bitti { "oynat" } else { "durdur" });
+        let toplam = self.oy.as_ref().map_or(0, |o| o.video.sure_ms);
+        let toplam = if toplam == 0 { String::from("--:--") } else { sure_yaz(toplam) };
+        let tus = if t.video_duraklat || self.bitti { "oynat" } else { "durdur" };
+        t.durum = format!("{}  {} / {}   (Boşluk: {})", ne, sure_yaz(self.konum), toplam, tus);
         t.surum += 1;
     }
 
+    /// Veri beklenirken (yarım saniyede bir) ne kadar indiğini yazar.
+    fn bekleme_yaz(&mut self, boy: usize, toplam: Option<usize>) {
+        self.durdu = true;
+        let simdi = gorev::simdi_ms();
+        if simdi < self.son_bilgi + 500 {
+            return;
+        }
+        self.son_bilgi = simdi;
+        let ne = match toplam.filter(|&t| t > 0) {
+            Some(t) => format!("İndiriliyor %{} ({} KB)", boy * 100 / t, boy / 1024),
+            None => format!("İndiriliyor ({} KB)", boy / 1024),
+        };
+        self.durum_yaz(&mut TARAYICI.lock(), &ne);
+    }
+
+    /// Sıradaki kareyi tampondan çözer. `Ok(false)`: veri bekleniyor.
+    fn hazirla_kare(&mut self) -> Result<bool, String> {
+        let a = AKIS.lock();
+        if a.no != self.no {
+            return Err(String::from("indirme bırakıldı"));
+        }
+        if let Some(e) = &a.hata {
+            return Err(e.clone());
+        }
+        if self.oy.is_none() {
+            match video::Video::ac(&a.veri, a.bitti) {
+                Ok(v) => {
+                    // büyük kareler için çözücü çok bellek ister
+                    if v.g > 1280 && crate::bellek::yigin_boyu() < 160 * 1024 * 1024 {
+                        return Err(String::from("bu video için bellek yetmiyor (en çok 1280x720)"));
+                    }
+                    crate::seri_yazdirln!("[tarayici] video {}x{} {} kare {} ms ({} / {} bayt indi)", v.g, v.y, v.kare_sayisi(), v.sure_ms, a.veri.len(), a.toplam.unwrap_or(0));
+                    TARAYICI.lock().baslik = format!("Video {}x{}", v.g, v.y);
+                    self.oy = Some(video::Oynatici::yeni(v));
+                }
+                Err(video::Acma::Eksik) => {
+                    let (boy, toplam) = (a.veri.len(), a.toplam);
+                    drop(a);
+                    self.bekleme_yaz(boy, toplam);
+                    return Ok(false);
+                }
+                Err(video::Acma::Hata(e)) => return Err(e.to_string()),
+            }
+        }
+        let Some(oy) = self.oy.as_mut() else { return Ok(false) };
+        match oy.sonraki(&a.veri, a.bitti)? {
+            video::Sonraki::Kare(p, k) => {
+                self.sirada = Some((p, k));
+                Ok(true)
+            }
+            video::Sonraki::Bekle => {
+                let (boy, toplam) = (a.veri.len(), a.toplam);
+                drop(a);
+                self.bekleme_yaz(boy, toplam);
+                Ok(false)
+            }
+            video::Sonraki::Bitti => {
+                drop(a);
+                self.bitti = true;
+                crate::seri_yazdirln!("[tarayici] video bitti: {} kare, {} ms", self.kare, gorev::simdi_ms().saturating_sub(self.ilk_an));
+                self.durum_yaz(&mut TARAYICI.lock(), "Bitti");
+                Ok(false)
+            }
+        }
+    }
+
     /// Zamanı geldiyse bir kare gösterir. `Err`: oynatma sürdürülemiyor.
-    fn adim(&mut self) -> Result<(), &'static str> {
+    fn adim(&mut self) -> Result<(), String> {
         let (duraklat, dugme, alan) = {
             let mut t = TARAYICI.lock();
             let d = core::mem::replace(&mut t.video_bastan, false);
@@ -460,44 +606,38 @@ impl Oynatma {
                 return Ok(());
             }
             TARAYICI.lock().video_duraklat = false;
-            self.oy.bastan();
+            if let Some(o) = self.oy.as_mut() {
+                o.bastan();
+            }
             self.bitti = false;
             self.durdu = true;
             self.konum = 0;
+            self.kare = 0;
             return Ok(());
         }
-        let ilk = self.kare == 0;
-        if !GORUNUR.load(Ordering::Relaxed) || (duraklat && !ilk) {
-            if !self.durdu {
+        if !GORUNUR.load(Ordering::Relaxed) || (duraklat && self.kare > 0) {
+            if !self.durdu || dugme {
                 self.durdu = true;
                 self.durum_yaz(&mut TARAYICI.lock(), "Duraklatıldı");
             }
             return Ok(());
         }
-        let basla = gorev::simdi_ms();
-        if self.sirada.is_none() {
-            self.sirada = self.oy.sonraki()?;
-            self.cozme_ms += gorev::simdi_ms() - basla;
-        }
-        let Some((pts, _)) = self.sirada else {
-            self.bitti = true;
-            crate::seri_yazdirln!("[tarayici] video bitti: {} kare, kare başına {} ms işlem", self.kare, self.calisma_ms / self.kare.max(1) as u64);
-            self.durum_yaz(&mut TARAYICI.lock(), "Bitti");
+        if self.sirada.is_none() && !self.hazirla_kare()? {
             return Ok(());
-        };
+        }
+        let Some((pts, _)) = self.sirada else { return Ok(()) };
         let simdi = gorev::simdi_ms();
-        // duraklamadan dönüşte ya da makine yetişemiyorsa saat ileri alınır (kare atlanmaz, yavaş oynar)
+        // duraklamadan/beklemeden dönüşte ya da makine yetişemiyorsa saat ileri alınır (kare atlanmaz)
         if self.durdu || simdi > self.baslangic + pts + 100 {
             self.baslangic = simdi.saturating_sub(pts);
             self.durdu = false;
         }
         if simdi < self.baslangic + pts {
-            self.calisma_ms += simdi - basla;
             return Ok(());
         }
         let Some((pts, kare)) = self.sirada.take() else { return Ok(()) };
         // en boy oranı korunarak alana sığdırılır; kaynak boyutun en çok iki katı
-        let (ag, ay) = (alan.0.clamp(16, 1920), alan.1.clamp(16, 1080));
+        let (ag, ay) = (alan.0.clamp(16, 1920), alan.1.clamp(16, 1088));
         let (kg, ky) = (kare.width.max(1), kare.height.max(1));
         let (hg, hy) = if ag * ky <= ay * kg { (ag, ag * ky / kg) } else { (ay * kg / ky, ay) };
         let (hg, hy) = if hg > 2 * kg { (2 * kg, 2 * ky) } else { (hg.max(1), hy.max(1)) };
@@ -505,22 +645,15 @@ impl Oynatma {
             let mut t = TARAYICI.lock();
             t.video.as_mut().map(|r| core::mem::take(&mut r.rgb)).unwrap_or_default()
         };
-        let once = gorev::simdi_ms();
         video::rgb_yap(&kare, hg, hy, &mut rgb);
-        self.cevirme_ms += gorev::simdi_ms() - once;
-        if self.kare == 0 {
-            self.ilk_an = once;
+        if let Some(o) = self.oy.as_mut() {
+            o.geri_ver(kare);
         }
-        if self.kare == 48 {
-            crate::seri_yazdirln!(
-                "[tarayici] video ölçümü: 48 kare {} ms sürdü (çözme {} ms, çevirme {} ms), gösterim {}x{}",
-                once - self.ilk_an, self.cozme_ms, self.cevirme_ms, hg, hy
-            );
-        }
-        self.oy.geri_ver(kare);
         self.konum = pts;
+        if self.kare == 0 {
+            self.ilk_an = simdi;
+        }
         self.kare += 1;
-        self.calisma_ms += gorev::simdi_ms() - basla;
         let mut t = TARAYICI.lock();
         t.video = Some(resim::Resim { g: hg, y: hy, rgb });
         self.durum_yaz(&mut t, "Oynuyor");
@@ -535,17 +668,20 @@ async fn ag_gorevi() {
         let istek = TARAYICI.lock().istek.take();
         if let Some((hedef, gecmise, govde)) = istek {
             oynatma = None;
+            akis_sifirla();
             oynatma = getir(hedef, gecmise, govde).await;
             continue;
         }
         let sayfa = TARAYICI.lock().sayfa_no;
         if oynatma.as_ref().map_or(false, |o| o.sayfa_no != sayfa) {
             oynatma = None;
+            akis_sifirla();
         }
         match oynatma.as_mut() {
             Some(o) => {
                 if let Err(e) = o.adim() {
                     oynatma = None;
+                    akis_sifirla();
                     bitir(format!("Video oynatılamadı: {}", e));
                 }
             }
@@ -577,24 +713,34 @@ fn bitir(durum: String) {
 }
 
 async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<Oynatma> {
-    if hedef == ORNEK_ADRESI {
+    if hedef == ORNEK_ADRESI || hedef == ORNEK_AKIS_ADRESI {
         // yerel örnek: ağa çıkılmaz
-        let o = video_baslat(ORNEK_VIDEO.to_vec(), "Örnek video");
-        return match o {
-            Ok(o) => {
-                gecmise_isle(&mut TARAYICI.lock(), hedef, gecmise);
-                Some(o)
-            }
-            Err(e) => {
-                bitir(format!("Video oynatılamadı: {}", e));
-                None
-            }
-        };
+        let no = akis_sifirla();
+        if hedef == ORNEK_ADRESI {
+            akis_ekle(no, ORNEK_VIDEO, None);
+            akis_bitir(no, None);
+        } else {
+            gorev::baslat(ornek_akit(no));
+        }
+        let o = video_sayfasi(no, "Örnek video");
+        gecmise_isle(&mut TARAYICI.lock(), hedef, gecmise);
+        return Some(o);
     }
     let Some(o) = crate::kabuk::tor_onyukleme() else {
         bitir("Tor'a bağlı değil: önce alttaki Bağlan simgesine tıklayın.".to_string());
         return None;
     };
+    let yol_mp4 = hedef.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase().ends_with(".mp4");
+    if govde.is_none() && !hedef.starts_with("ara:") && yol_mp4 {
+        let no = akis_sifirla();
+        gorev::baslat(indir(o.clone(), hedef.clone(), no));
+        let oynatma = video_sayfasi(no, &hedef);
+        let mut t = TARAYICI.lock();
+        t.adres = hedef.clone();
+        t.secili = true;
+        gecmise_isle(&mut t, hedef, gecmise);
+        return Some(oynatma);
+    }
     let _kilit = ag_kilidi().await;
     {
         let mut t = TARAYICI.lock();
@@ -621,19 +767,16 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
     };
     let ct = y.baslik("content-type").unwrap_or("").to_ascii_lowercase();
     if ct.starts_with("video/") || video::mp4_mu(&y.govde) {
-        return match video_baslat(y.govde, &son_url) {
-            Ok(o) => {
-                let mut t = TARAYICI.lock();
-                t.adres = son_url.clone();
-                t.secili = true;
-                gecmise_isle(&mut t, son_url, gecmise);
-                Some(o)
-            }
-            Err(e) => {
-                bitir(format!("Video oynatılamadı: {}", e));
-                None
-            }
-        };
+        // uzantısız video adresi: sayfa sınırı (2 MB) içinde indiyse oynatılır
+        let no = akis_sifirla();
+        akis_ekle(no, &y.govde, None);
+        akis_bitir(no, None);
+        let oynatma = video_sayfasi(no, &son_url);
+        let mut t = TARAYICI.lock();
+        t.adres = son_url.clone();
+        t.secili = true;
+        gecmise_isle(&mut t, son_url, gecmise);
+        return Some(oynatma);
     }
     let metin = html::metin_coz(&y.govde, &ct);
     let html_mi = ct.contains("html") || (ct.is_empty() && metin.trim_start().starts_with('<'));

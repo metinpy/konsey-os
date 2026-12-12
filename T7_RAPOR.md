@@ -164,3 +164,11 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - QEMU (KVM, 2560x1600): 426x240 gerçek hızında; 640x360 gerçek hızın yaklaşık dörtte üçünde (çekirdekte SIMD kapalı). Gerçek makinede ve Tor üzerinden video HENÜZ sınanmadı.
 - Çekirdek yığını 32 MiB'den 96 MiB'ye çıkarıldı.
 
+## Güncelleme 16: inerken oynatma, parçalı MP4, 1080p, hız
+
+- Yavaşlığın asıl nedeni çözücü değil, piksellerin tek tek işlev çağrısıyla yazılmasıydı (kare başına ~35 ms). Düzeltildi; serbest bırakılan bellek de artık toplu sıfırlanıyor (G6 korunur).
+- QEMU (KVM): 640x360, 1280x720 ve 1920x1080 sınama videoları gerçek hızında oynadı. Sınama deseni kolay içeriktir; gerçek videolar daha yavaş çözülebilir.
+- `.mp4` adresleri indikçe oynar (60 sn veri gelmezse hata). Parçalı MP4 desteklenir. Yığın belleğin yarısıdır (en çok 192 MiB); video en çok 48 MB.
+- Çekirdek yığını (stack) 256 KiB'den 2 MiB'ye çıkarıldı: parça parça gelen videoda çözücü yığını taşırıp çift hata veriyordu. Yeni sınır ölçülmüş bir üst sınır DEĞİLDİR.
+- Tor üzerinden video indirme ve gerçek donanım HENÜZ sınanmadı (indirme yolu yalnızca derlendi; akış mantığı yerel parça parça beslemeyle sınandı).
+

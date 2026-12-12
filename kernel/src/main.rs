@@ -126,7 +126,8 @@ static KOTU: &[u8] = include_bytes!("../../target/x86_64-unknown-none/release/ko
 
 const AYAR: BootloaderConfig = {
     let mut c = BootloaderConfig::new_default();
-    c.kernel_stack_size = 256 * 1024;
+    // video çözücü derin yığın kullanır (256 KiB taşıyordu: çift hata)
+    c.kernel_stack_size = 2 * 1024 * 1024;
     // Tüm fiziksel belleği sanal adres uzayına eşle (sayfa tablosuna ve DMA tamponlarına erişmek için).
     c.mappings.physical_memory = Some(Mapping::Dynamic);
     c
@@ -191,8 +192,8 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     }
     let mut esleyici = unsafe { bellek::sayfa_tablosu(ofset) };
     let mut ayirici = unsafe { bellek::KareAyirici::yeni(bolgeler) };
-    bellek::yigin_baslat(&mut esleyici, &mut ayirici).expect("yığın başlatılamadı");
-    yazdirln!("[tamam] Çekirdek yığını hazır: {} KiB", bellek::YIGIN_BOYUTU / 1024);
+    bellek::yigin_baslat(&mut esleyici, &mut ayirici, kullanilabilir).expect("yığın başlatılamadı");
+    yazdirln!("[tamam] Çekirdek yığını hazır: {} KiB", bellek::yigin_boyu() / 1024);
     masaustu::ilerleme(25, "Bellek hazır");
 
     #[cfg(feature = "tanilama")]
