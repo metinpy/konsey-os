@@ -130,3 +130,9 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 
 - PCH kartlarına PHY sıfırlama, SMBus kipinden çıkarma, LANPHYPC ve PHY adresi arama eklendi; `ag` çıktısına FWSM/CTRL_EXT geldi. QEMU bu yolu taklit etmediği için yalnızca ortak kod (PHY adresi arama dahil) sınandı.
 - Anonimlik notu: Intel ME/AMT etkin makinelerde yönetim işlemcisi ağı işletim sisteminden bağımsız kullanabilir; bu çekirdeğin kapsamı dışındadır, BIOS'tan kapatılmalıdır.
+
+## Güncelleme 10: ağ sürücüsü gerçek donanımda
+
+- ÖLÇÜLDÜ: `e1000.rs` (çekirdektekiyle aynı dosya) Lifebook E754'ün Intel I217-LM kartında `nicsina` programıyla çalıştırıldı: kurulum 1,7 sn, bağlantı var, DHCP teklifi alındı. PHY adresi 2 (1 değil): adres arama gerekliymiş.
+- Bağlantı 10 Mbit kuruldu; aynı kabloda Linux sürücüsü de 10 Mbit kuruyordu (kablo ya da port).
+- Sınırlar: kart önceden Linux tarafından başlatılmıştı; çekirdeğin kendisi bu makinede soğuk açılışla henüz denenmedi. Yalnızca birkaç çerçeve alındı; yük altında sınanmadı.

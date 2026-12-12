@@ -2,10 +2,10 @@
 //! (ör. Fujitsu Lifebook E751'deki 82579LM). Kesme kullanılmaz; RX/TX halkaları yoklanır.
 //! Anonimlik (SARTNAME G4): aygıtın donanım MAC adresi KULLANILMAZ; her açılışta yeni rastgele, yerel yönetilen MAC.
 //!
-//! DURUM (dürüst): QEMU'nun e1000/e1000e taklitlerinde sınanır. GERÇEK 82579LM'de DENENMEDİ. PCH aygıtlarına özgü
-//! adımlar (PHY sıfırlama, SMBus kipinden çıkarma, LANPHYPC) Linux e1000e sürücüsündeki sıra ve sabitlere göre yazıldı;
-//! QEMU bunları taklit ETMEZ, yani hiç çalıştırılmadılar. K1/ULP/EEE ince ayarları yoktur. Çalışmazsa bu, sürücünün
-//! eksikliğidir, kablonun değil.
+//! DURUM (dürüst): QEMU'nun e1000/e1000e taklitlerinde sınanır. GERÇEK I217-LM'de (Fujitsu Lifebook E754, 8086:153a)
+//! `nicsina` programıyla Linux altında sınandı: kurulum, bağlantı ve DHCP teklifi alındı (PHY adresi 2 çıktı). O sınamada
+//! kart daha önce Linux tarafından başlatılmıştı; SOĞUK açılışta çekirdeğin kendisiyle henüz denenmedi. 82579LM denenmedi.
+//! K1/ULP/EEE ince ayarları yoktur.
 use crate::{bellek::KareAyirici, gorev, pci, rng};
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
@@ -149,8 +149,13 @@ impl E1000 {
             unsafe { esleyici.map_to(sayfa, kare, bayraklar, ayirici).ok()?.flush() };
         }
 
+        Self::baslat_mmio(MMIO_SANAL, ofset, aygit.urun, ayirici)
+    }
+
+    /// Kayıt penceresi (`mmio`) eşlenmiş bir aygıtı kurar. Donanım sınama programı (`nicsina`) da bunu kullanır.
+    pub fn baslat_mmio(mmio: u64, ofset: VirtAddr, urun: u16, ayirici: &mut KareAyirici) -> Option<E1000> {
         let mut ag = E1000 {
-            mmio: MMIO_SANAL,
+            mmio,
             ofset,
             rx_desc: core::ptr::null_mut(),
             tx_desc: core::ptr::null_mut(),
@@ -161,7 +166,7 @@ impl E1000 {
             mac: [0; 6],
             donanim_mac: [0; 6],
             baglanti: false,
-            urun: aygit.urun,
+            urun,
             phy_adres: 1,
         };
 
