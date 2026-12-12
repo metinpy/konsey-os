@@ -774,11 +774,11 @@ impl Oynatma {
             }
         }
         let Some((pts, kare)) = self.sirada.take() else { return Ok(()) };
-        // en boy oranı korunarak alana sığdırılır; kaynak boyutun en çok iki katı
+        // en boy oranı korunarak pencere alanını dolduracak kadar büyütülür (küçültülür)
         let (ag, ay) = (alan.0.clamp(16, 1920), alan.1.clamp(16, 1088));
         let (kg, ky) = (kare.width.max(1), kare.height.max(1));
         let (hg, hy) = if ag * ky <= ay * kg { (ag, ag * ky / kg) } else { (ay * kg / ky, ay) };
-        let (hg, hy) = if hg > 2 * kg { (2 * kg, 2 * ky) } else { (hg.max(1), hy.max(1)) };
+        let (hg, hy) = (hg.max(1), hy.max(1));
         let mut rgb = {
             let mut t = TARAYICI.lock();
             t.video.as_mut().map(|r| core::mem::take(&mut r.rgb)).unwrap_or_default()

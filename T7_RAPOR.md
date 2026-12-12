@@ -185,3 +185,10 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - QEMU'da yükselen tonla ses kaydı denetlendi (düz, parça parça inen, iki kez duraklatma, düzey/susturma): geri atlama yok, 6 saniyenin tamamı duyuldu, 144/144 kare. Gerçek donanım ve Tor HENÜZ sınanmadı.
 - Mikrofon/kayıt yolu bilerek yok.
 
+
+## Güncelleme 19: video pencereyi dolduruyor; Tor ve 1080p sınandı
+
+- Video artık kaynak boyutunun iki katıyla sınırlı değil; en boy oranı korunarak pencere alanını (en çok 1920x1088) doldurur.
+- QEMU'da gerçek Tor üzerinden 320x176 sesli MP4 (788 KB) inerken açılıp 250/250 kare 10,06 sn'de oynadı.
+- QEMU'da sesli 1080p/25 (4 Mbit/sn) 150 karenin 144'ünü çizerek gerçek hızda oynadı (6 kare atlandı); ses kaydında boşluk yok.
+- Gerçek donanımda HENÜZ sınanmadı.
