@@ -33,4 +33,5 @@ sorumlu, proje sahibidir. Aylık (ve her ilgili duyuruda) elle çalıştırılma
 
 - Üçüncü taraf güvenlik DENETİMİ (insan incelemesi) yapılmadı; `cargo audit` yalnızca BİLİNEN duyuruları yakalar.
 - Otomatik uyarı yok: yeni bir güvenlik duyurusu geldiğinde kimse bildirim almaz.
-- Tor protokolünün yeni özellikleri (ör. post-kuantum el sıkışma, conflux) desteklenmiyor.
+- Tor protokolünün yeni özellikleri (ör. conflux) desteklenmiyor. (TLS düzeyinde post-kuantum karma grup X25519MLKEM768
+  desteklenir; Tor'un kendi devre el sıkışması hâlâ ntor'dur.)
