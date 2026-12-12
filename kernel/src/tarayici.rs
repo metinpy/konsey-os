@@ -3,7 +3,7 @@
 //! Gizlilik: yalnızca istenen sayfanın kendisi indirilir (resim, stil, betik İNDİRİLMEZ, JavaScript çalışmaz); trafik
 //! yalnızca Tor'dan geçer (`tor_https`), geçmiş yalnızca RAM'dedir.
 //! Sınır: formlar pencerede doldurulamaz (kabukta `form`/`gonder`); arama DuckDuckGo'nun JavaScript'siz sürümüyledir.
-use crate::{gorev, html, resim, tor_https, video};
+use crate::{gorev, html, resim, ses, tor_https, video};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -138,7 +138,7 @@ const BASLANGIC: &str = "<h1>KonseyOS Tarayıcı</h1><p>Üstteki kutuya bir adre
 <li><a href=\"https://example.com/\">example.com</a></li>\
 <li><a href=\"https://www.torproject.org/\">torproject.org</a></li>\
 <li><a href=\"konsey:video\">Örnek video (ağa çıkmaz)</a></li></ul>\
-<p>Sayfalar metin olarak gösterilir; stil ve JavaScript bilerek yoktur. MP4 videolar sessiz oynar (Boşluk: durdur).</p>";
+<p>Sayfalar metin olarak gösterilir; stil ve JavaScript bilerek yoktur. MP4 videolar sesli oynar (Boşluk: durdur).</p>";
 
 /// Pencere ilk açıldığında: ağ görevini başlatır ve başlangıç sayfasını hazırlar.
 pub fn hazirla(sutun: usize) {
@@ -499,7 +499,26 @@ struct Oynatma {
     ilk_an: u64,
     /// İndirme beklerken son durum yazısının anı.
     son_bilgi: u64,
+    /// Sesli oynatmada saat ses kartıdır: konumun 0 olduğu andaki çalınan kare sayısı.
+    ses_bas: Option<u64>,
+    /// Çözülmüş ama henüz ses halkasına sığmamış örnekler.
+    pcm: Vec<i16>,
+    ses_caliyor: bool,
+    /// Ses izi video bitmeden tükendi: saat duvar saatine döner.
+    ses_tukendi: bool,
+    /// Ses halkası boşaldı: yarım saniyelik veri birikene kadar halkaya yazılmaz (kesik kesik çalmasın).
+    tamponluyor: bool,
+    atlanan: u32,
 }
+
+impl Drop for Oynatma {
+    fn drop(&mut self) {
+        ses::sifirla();
+    }
+}
+
+/// Ses halkasında tutulmaya çalışılan süre (kare): yarım saniye.
+const SES_ONDE: u64 = 24_000;
 
 fn sure_yaz(ms: u64) -> String {
     format!("{:02}:{:02}", ms / 60_000, ms / 1000 % 60)
@@ -516,7 +535,7 @@ fn video_sayfasi(no: u32, ad: &str) -> Oynatma {
     t.durum = format!("İndiriliyor: {}", ad);
     t.yukleniyor = false;
     t.surum += 1;
-    Oynatma { oy: None, no, ad: ad.to_string(), sayfa_no: t.sayfa_no, baslangic: 0, konum: 0, durdu: true, bitti: false, sirada: None, kare: 0, ilk_an: 0, son_bilgi: 0 }
+    Oynatma { oy: None, no, ad: ad.to_string(), sayfa_no: t.sayfa_no, baslangic: 0, konum: 0, durdu: true, bitti: false, sirada: None, kare: 0, ilk_an: 0, son_bilgi: 0, ses_bas: None, pcm: Vec::new(), ses_caliyor: false, ses_tukendi: false, tamponluyor: false, atlanan: 0 }
 }
 
 impl Oynatma {
@@ -531,6 +550,10 @@ impl Oynatma {
     /// Veri beklenirken (yarım saniyede bir) ne kadar indiğini yazar.
     fn bekleme_yaz(&mut self, boy: usize, toplam: Option<usize>) {
         self.durdu = true;
+        // görüntü beklenirken de ses halkası beslenir; ses verisi azalırsa o da durur
+        if self.sesli() && !self.ses_tukendi && self.kare > 0 {
+            self.ses_yonet();
+        }
         let simdi = gorev::simdi_ms();
         if simdi < self.son_bilgi + 500 {
             return;
@@ -541,6 +564,64 @@ impl Oynatma {
             None => format!("İndiriliyor ({} KB)", boy / 1024),
         };
         self.durum_yaz(&mut TARAYICI.lock(), &ne);
+    }
+
+    fn sesli(&self) -> bool {
+        ses::var() && self.oy.as_ref().map_or(false, |o| o.video.sesli())
+    }
+
+    fn ses_durdur(&mut self) {
+        if self.ses_caliyor {
+            ses::calistir(false);
+            self.ses_caliyor = false;
+        }
+    }
+
+    /// Ses halkasını yaklaşık yarım saniye dolu tutar.
+    fn ses_besle(&mut self) {
+        let hepsi_indi = AKIS.lock().bitti;
+        if ses::bekleyen_kare() == 0 && !hepsi_indi {
+            self.tamponluyor = true;
+        }
+        if self.tamponluyor {
+            let a = AKIS.lock();
+            let Some(o) = self.oy.as_mut() else { return };
+            while a.no == self.no && self.pcm.len() < 2 * SES_ONDE as usize && o.ses_sonraki(&a.veri, &mut self.pcm) {}
+            if self.pcm.len() < 2 * SES_ONDE as usize && !a.bitti {
+                return;
+            }
+            self.tamponluyor = false;
+        }
+        let mut tur = 0;
+        while ses::bekleyen_kare() < SES_ONDE && tur < 40 {
+            tur += 1;
+            if self.pcm.is_empty() {
+                let a = AKIS.lock();
+                if a.no != self.no || !self.oy.as_mut().map_or(false, |o| o.ses_sonraki(&a.veri, &mut self.pcm)) {
+                    if a.bitti && ses::bekleyen_kare() == 0 {
+                        self.ses_tukendi = true;
+                        self.durdu = true;
+                    }
+                    break;
+                }
+                continue;
+            }
+            let n = ses::yaz(&self.pcm);
+            if n == 0 {
+                break;
+            }
+            self.pcm.drain(..2 * n);
+        }
+    }
+
+    /// Halkayı besler ve çalmıyorsa başlatır. Veri gecikirse akış DURDURULMAZ (dur-kalk sesi bozar): halka
+    /// sessizlik çalar, saat ise yalnızca gerçek ses çalındıkça ilerlediğinden görüntü de bekler.
+    fn ses_yonet(&mut self) {
+        self.ses_besle();
+        if !self.ses_caliyor && !self.ses_tukendi && ses::bekleyen_kare() > 0 {
+            ses::calistir(true);
+            self.ses_caliyor = true;
+        }
     }
 
     /// Sıradaki kareyi tampondan çözer. `Ok(false)`: veri bekleniyor.
@@ -586,6 +667,7 @@ impl Oynatma {
             }
             video::Sonraki::Bitti => {
                 drop(a);
+                self.ses_durdur();
                 self.bitti = true;
                 crate::seri_yazdirln!("[tarayici] video bitti: {} kare, {} ms", self.kare, gorev::simdi_ms().saturating_sub(self.ilk_an));
                 self.durum_yaz(&mut TARAYICI.lock(), "Bitti");
@@ -613,9 +695,15 @@ impl Oynatma {
             self.durdu = true;
             self.konum = 0;
             self.kare = 0;
+            ses::sifirla();
+            self.ses_bas = None;
+            self.ses_caliyor = false;
+            self.ses_tukendi = false;
+            self.pcm.clear();
             return Ok(());
         }
         if !GORUNUR.load(Ordering::Relaxed) || (duraklat && self.kare > 0) {
+            self.ses_durdur();
             if !self.durdu || dugme {
                 self.durdu = true;
                 self.durum_yaz(&mut TARAYICI.lock(), "Duraklatıldı");
@@ -627,13 +715,33 @@ impl Oynatma {
         }
         let Some((pts, _)) = self.sirada else { return Ok(()) };
         let simdi = gorev::simdi_ms();
-        // duraklamadan/beklemeden dönüşte ya da makine yetişemiyorsa saat ileri alınır (kare atlanmaz)
-        if self.durdu || simdi > self.baslangic + pts + 100 {
-            self.baslangic = simdi.saturating_sub(pts);
+        if self.sesli() && !self.ses_tukendi {
+            // saat ses kartıdır: görüntü sese uyar
+            let bas = *self.ses_bas.get_or_insert_with(ses::calinan_kare);
+            self.ses_yonet();
             self.durdu = false;
-        }
-        if simdi < self.baslangic + pts {
-            return Ok(());
+            let konum = ses::calinan_kare().saturating_sub(bas) * 1000 / video::SES_HZ as u64;
+            if konum < pts {
+                return Ok(());
+            }
+            // çok geride kalındıysa kare çözülür ama çizilmez (sesle arayı kapatmak için)
+            if konum > pts + 120 && self.atlanan < 8 {
+                self.atlanan += 1;
+                if let (Some((_, k)), Some(o)) = (self.sirada.take(), self.oy.as_mut()) {
+                    o.geri_ver(k);
+                }
+                return Ok(());
+            }
+            self.atlanan = 0;
+        } else {
+            // duraklamadan/beklemeden dönüşte ya da makine yetişemiyorsa saat ileri alınır (kare atlanmaz)
+            if self.durdu || simdi > self.baslangic + pts + 100 {
+                self.baslangic = simdi.saturating_sub(pts);
+                self.durdu = false;
+            }
+            if simdi < self.baslangic + pts {
+                return Ok(());
+            }
         }
         let Some((pts, kare)) = self.sirada.take() else { return Ok(()) };
         // en boy oranı korunarak alana sığdırılır; kaynak boyutun en çok iki katı

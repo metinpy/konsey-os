@@ -172,3 +172,10 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Çekirdek yığını (stack) 256 KiB'den 2 MiB'ye çıkarıldı: parça parça gelen videoda çözücü yığını taşırıp çift hata veriyordu. Yeni sınır ölçülmüş bir üst sınır DEĞİLDİR.
 - Tor üzerinden video indirme ve gerçek donanım HENÜZ sınanmadı (indirme yolu yalnızca derlendi; akış mantığı yerel parça parça beslemeyle sınandı).
 
+## Güncelleme 17: ses
+
+- Yeni bağımlılık (kullanıcı onayıyla): `rusty_aac` 2.3.0 (Apache-2.0). `std` gerektirdiği için `vendor/aac` altında yalnızca-çözücü, `no_std` kopyası tutulur (`vendor/aac_uyarla.py` üretir; değişiklikler `vendor/aac/DEGISIKLIKLER.md`). Kopya olduğu için güvenlik güncellemeleri KENDİLİĞİNDEN gelmez ve `cargo audit` bunu izlemeyebilir. Kodu satır satır incelenmedi.
+- `ses.rs`: Intel HD Audio, yalnızca çalma. Mikrofon/kayıt yolu kurulmaz (codec'in giriş uçlarına dokunulmaz). Halka çalındıkça ve kapanışta silinir.
+- Sınama: ffmpeg'e göre ses hatası sinyalin 33-40 dB altında; 6000 bozuk girdide panik yok. QEMU'da ses kartı çıktısı kaydedilip denetlendi (düz, indirerek, duraklatarak oynatma: atlama/tekrar yok). Duraklatmada QEMU'da yaklaşık çeyrek saniyelik ses kayboluyor.
+- Gerçek donanımda (Lifebook'un codec'i) ses HENÜZ denenmedi; bazı dizüstülerde hoparlör için ek ayar (GPIO, yükselteç) gerekir ve ses çıkmayabilir.
+

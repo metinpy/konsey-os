@@ -1,0 +1,17 @@
+[package]
+# rusty_aac 2.3.0'ın (Apache-2.0) KonseyOS için uyarlanmış, yalnızca çözücü kopyası. Bkz. DEGISIKLIKLER.md
+name = "rusty_aac"
+version = "2.3.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[features]
+simd = []
+simd-avx512 = []
+profile = []
+lab = []
+
+[dependencies]
+libm = "0.2"
+spin = "0.12.3"

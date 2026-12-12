@@ -19,6 +19,7 @@ setsid qemu-system-x86_64 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,file=OVMF_VARS.fd \
   -vga none -device VGA,edid=on,xres=1920,yres=1080 \
+  -audiodev wav,id=a0,path=/tmp/konsey_ses.wav -device intel-hda -device hda-output,audiodev=a0 \
   -device qemu-xhci,id=xhci \
   -drive if=none,id=usbbellek,format=raw,file=target/konsey-uefi.img \
   -device usb-storage,bus=xhci.0,drive=usbbellek,bootindex=0 \

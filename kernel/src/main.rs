@@ -62,6 +62,7 @@ mod pci;
 mod rapor;
 mod resim;
 mod rng;
+mod ses;
 mod seri;
 mod tarayici;
 mod tanilama;
@@ -319,6 +320,10 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     masaustu::ilerleme(92, "USB aygıtları");
     let usb_ozet = usb::baslat(&mut esleyici, &mut ayirici, ofset);
     yazdirln!("[bilgi] USB: {}", usb_ozet);
+
+    // ---- ses çıkışı (yalnızca çalma; mikrofon yolu kurulmaz)
+    let ses_ozet = ses::baslat(&mut esleyici, &mut ayirici, ofset);
+    yazdirln!("[bilgi] ses: {}", ses_ozet);
 
     // ---- çift tampon: titremeyi ve yavaş çerçeve belleği okumalarını önler (ayrılamazsa doğrudan çizilir)
     {
