@@ -17,7 +17,7 @@ static TOR: Mutex<Option<Arc<Onyukleme>>> = Mutex::new(None);
 
 const KOMUTLAR: &[&str] = &[
     "yardim", "temizle", "surum", "bellek", "zaman", "ag", "pci", "acilis", "baglan", "tor", "ip", "getir", "ac",
-    "baglantilar", "sinama", "filtre", "yenidenbaslat", "kapat",
+    "baglantilar", "ara", "form", "gonder", "cerezler", "sinama", "filtre", "yenidenbaslat", "kapat",
 ];
 
 fn ekran_islem<R>(f: impl FnOnce(&mut ekran::Ekran) -> R) -> Option<R> {
@@ -47,6 +47,7 @@ fn uyari(m: &str) {
 
 struct SonSayfa {
     baglantilar: Vec<String>,
+    formlar: Vec<html::Form>,
 }
 
 pub struct Kabuk {
@@ -260,6 +261,10 @@ impl Kabuk {
                 }
             }
             "ac" | "aç" => self.ac(arg).await,
+            "ara" => self.ara(arg).await,
+            "form" => self.formlar_listele(),
+            "gonder" | "gönder" => self.gonder(arg).await,
+            "cerezler" | "çerezler" => Self::cerezler(arg),
             "baglantilar" | "bağlantılar" => self.baglantilar(),
             "sinama" | "sınama" => self.sinama().await,
             "filtre" => crate::ag_sinamasi().await,
@@ -286,6 +291,10 @@ impl Kabuk {
             ("getir <adres>", "https sayfasını Tor üzerinden getir, metin olarak göster"),
             ("ac <n>", "son sayfadaki n numaralı bağlantıyı aç"),
             ("baglantilar", "son sayfanın bağlantıları"),
+            ("ara <metin>", "DuckDuckGo ile (JavaScript'siz) Tor üzerinden ara"),
+            ("form", "son sayfadaki formları listele"),
+            ("gonder <n> <metin>", "formu doldur ve gönder (GET/POST); ad=değer;ad2=değer2 de olur"),
+            ("cerezler [sil]", "RAM'deki oturum çerezleri (yeniden başlatınca silinir)"),
             ("sinama", "HTTPS sertifika doğrulama sınamaları (~3 dk)"),
             ("filtre", "çıkış filtresi sızıntı sınaması"),
             ("yenidenbaslat", "gizli verileri sil, yeniden başlat"),
@@ -487,13 +496,117 @@ impl Kabuk {
         }
         let tam = if girdi.contains("://") { String::from(girdi) } else { format!("https://{}", girdi) };
         yazdirln!("getiriliyor: {}{} (Tor, yeni devre ~10 sn)...", host, if port == 443 { String::new() } else { format!(":{}", port) });
-        let (y, son_url) = match tor_https::getir_yonlendirmeli(&o, &tam).await {
-            Ok(x) => x,
-            Err(e) => {
-                hata(&e);
+        match tor_https::getir_yonlendirmeli(&o, &tam).await {
+            Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
+            Err(e) => hata(&e),
+        }
+    }
+
+    /// `ara <terim>`: DuckDuckGo'nun JavaScript'siz HTML sürümünü Tor üzerinden sorgular.
+    async fn ara(&mut self, terim: &str) {
+        if terim.is_empty() {
+            uyari("kullanım: ara <aranacak metin>");
+            return;
+        }
+        let Some(o) = Self::tor_al() else { return };
+        yazdirln!("DuckDuckGo'da aranıyor: {} (Tor, ~15 sn)...", terim);
+        // GET isteklerini bot doğrulamasıyla (HTTP 202) reddediyor; formun kendi yöntemi olan POST kabul ediliyor
+        let govde = format!("q={}", html::url_kodla(terim)).into_bytes();
+        match tor_https::istek_yonlendirmeli(&o, "https://html.duckduckgo.com/html/", "POST", Some(govde)).await {
+            Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
+            Err(e) => hata(&e),
+        }
+    }
+
+    fn formlar_listele(&self) {
+        match &self.son {
+            Some(s) if !s.formlar.is_empty() => {
+                for (i, f) in s.formlar.iter().enumerate() {
+                    yazdirln!("\x01Form {}\x02: {} {}", i + 1, f.metot.to_ascii_uppercase(), f.action);
+                    for (ad, deger, doldur) in &f.alanlar {
+                        if *doldur {
+                            yazdirln!("   alan   {} = \"{}\"   (doldurulur)", ad, deger);
+                        } else {
+                            yazdirln!("   gizli  {} = \"{}\"", ad, deger);
+                        }
+                    }
+                }
+                yazdirln!("Göndermek için: gonder <n> <metin>   (ilk alana metni yazar)   ya da   gonder <n> ad=değer;ad2=değer2");
+            }
+            _ => yazdirln!("Son sayfada form yok."),
+        }
+    }
+
+    /// `gonder <n> <metin | ad=değer;...>`: formu doldurup (GET/POST) Tor üzerinden gönderir.
+    async fn gonder(&mut self, arg: &str) {
+        let Some(o) = Self::tor_al() else { return };
+        let (n_metin, geri) = match arg.split_once(char::is_whitespace) {
+            Some((a, b)) => (a, b.trim()),
+            None => (arg, ""),
+        };
+        let Ok(n) = n_metin.parse::<usize>() else {
+            uyari("kullanım: gonder <form no> <metin>   (formlar için 'form')");
+            return;
+        };
+        let (action, metot, alanlar) = match self.son.as_ref().and_then(|s| s.formlar.get(n.wrapping_sub(1))) {
+            Some(f) => (f.action.clone(), f.metot.clone(), f.alanlar.clone()),
+            None => {
+                hata("böyle bir form yok");
                 return;
             }
         };
+        // kullanıcı girdisi: "ad=değer;ad2=değer2" ya da tek metin (ilk doldurulur alana)
+        let acik = geri.contains('=') && alanlar.iter().any(|(ad, _, d)| *d && geri.split(';').any(|p| p.split_once('=').map_or(false, |(a, _)| a.trim() == ad)));
+        let mut govde = String::new();
+        let mut ilk_doldurulur_atandi = false;
+        for (ad, varsayilan, doldur) in &alanlar {
+            let mut deger = varsayilan.clone();
+            if *doldur {
+                if acik {
+                    if let Some(v) = geri.split(';').find_map(|p| p.split_once('=').filter(|(a, _)| a.trim() == ad).map(|(_, v)| v)) {
+                        deger = String::from(v);
+                    }
+                } else if !ilk_doldurulur_atandi && !geri.is_empty() {
+                    deger = String::from(geri);
+                    ilk_doldurulur_atandi = true;
+                }
+            }
+            if !govde.is_empty() {
+                govde.push('&');
+            }
+            govde.push_str(&format!("{}={}", html::url_kodla(ad), html::url_kodla(&deger)));
+        }
+        yazdirln!("{} gönderiliyor: {} (Tor, ~10 sn)...", metot.to_ascii_uppercase(), action);
+        let sonuc = if metot == "post" {
+            tor_https::istek_yonlendirmeli(&o, &action, "POST", Some(govde.into_bytes())).await
+        } else {
+            let ayrac = if action.contains('?') { '&' } else { '?' };
+            tor_https::getir_yonlendirmeli(&o, &format!("{}{}{}", action, ayrac, govde)).await
+        };
+        match sonuc {
+            Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
+            Err(e) => hata(&e),
+        }
+    }
+
+    fn cerezler(arg: &str) {
+        if arg == "sil" {
+            tor_https::cerezleri_sil();
+            yazdirln!("Tüm çerezler silindi.");
+            return;
+        }
+        let ozet = tor_https::cerez_ozeti();
+        if ozet.is_empty() {
+            yazdirln!("Çerez yok. (Çerezler yalnızca RAM'dedir, yeniden başlatınca silinir; 'cerezler sil' hepsini siler.)");
+        }
+        for (h, n) in ozet {
+            yazdirln!("  {:<40} {} çerez", h, n);
+        }
+    }
+
+    /// Bir yanıtı metne çevirip sayfa görüntüleyicide gösterir; bağlantıları ve formları kaydeder.
+    async fn yanit_goster(&mut self, y: tor_https::Yanit, son_url: String) {
+        let (host, _, yol) = html::url_ayristir(&son_url).unwrap_or((String::new(), 443, String::from("/")));
         let ct = String::from(y.baslik("content-type").unwrap_or(""));
         let (sutun, _) = boyut();
         let metin = html::metin_coz(&y.govde, &ct);
@@ -504,9 +617,11 @@ impl Kabuk {
             return;
         }
         let kod = y.durum_kodu();
-        let (baslik, mut satirlar, baglantilar) = if html_mi {
-            let s = html::metne_cevir(&metin, sutun.saturating_sub(2), Some((&host, &son_yol(&son_url))));
-            (s.baslik, s.satirlar, s.baglantilar)
+        let (baslik, mut satirlar, baglantilar, formlar) = if html_mi {
+            let s = html::metne_cevir(&metin, sutun.saturating_sub(2), Some((&host, &yol)));
+            // arama motoru yönlendirme bağlantıları gerçek hedefe çevrilir
+            let bag: Vec<String> = s.baglantilar.iter().map(|b| html::yonlendirme_coz(b)).collect();
+            (s.baslik, s.satirlar, bag, s.formlar)
         } else {
             let mut v = Vec::new();
             for l in metin.lines() {
@@ -520,7 +635,7 @@ impl Kabuk {
                     }
                 }
             }
-            (String::new(), v, Vec::new())
+            (String::new(), v, Vec::new(), Vec::new())
         };
         if satirlar.is_empty() {
             satirlar.push(String::from("(boş sayfa)"));
@@ -533,7 +648,8 @@ impl Kabuk {
             }
         }
         let n_baglanti = baglantilar.len();
-        self.son = Some(SonSayfa { baglantilar });
+        let n_form = formlar.len();
+        self.son = Some(SonSayfa { baglantilar, formlar });
         let ust = if baslik.is_empty() { son_url.clone() } else { format!("{} - {}", baslik, son_url) };
         let durum_notu = if kod != 200 { format!(" [HTTP {}]", kod) } else { String::new() };
         sayfa_goster(&format!("{}{}", ust, durum_notu), &satirlar).await;
@@ -541,6 +657,9 @@ impl Kabuk {
         yazdirln!("Sayfa kapatıldı: {}{}", son_url, durum_notu);
         if n_baglanti > 0 {
             yazdirln!("{} bağlantı var: 'baglantilar' listeler, 'ac <n>' açar.", n_baglanti);
+        }
+        if n_form > 0 {
+            yazdirln!("{} form var: 'form' listeler, 'gonder <n> <metin>' gönderir.", n_form);
         }
     }
 }

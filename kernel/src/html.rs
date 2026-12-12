@@ -5,10 +5,18 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Bir HTML formu. `alanlar`: (ad, varsayılan değer, kullanıcı doldurur mu). Gizli alanlar varsayılanla gönderilir.
+pub struct Form {
+    pub action: String,
+    pub metot: String,
+    pub alanlar: Vec<(String, String, bool)>,
+}
+
 pub struct Sayfa {
     pub baslik: String,
     pub satirlar: Vec<String>,
     pub baglantilar: Vec<String>,
+    pub formlar: Vec<Form>,
 }
 
 fn varlik_coz(ad: &str) -> Option<char> {
@@ -118,6 +126,8 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
     let mut preda = false;
     let mut aktif_baglanti: Option<usize> = None;
     let mut bosluk_bekliyor = false;
+    let mut formlar: Vec<Form> = Vec::new();
+    let mut aktif_form: Option<Form> = None;
     let b = html.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -198,6 +208,57 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
                     bosluk_bekliyor = false;
                 }
                 "br" => cikti.push('\n'),
+                "form" => {
+                    if !cikti.ends_with('\n') {
+                        cikti.push('\n');
+                    }
+                    if kapanis {
+                        if let Some(f) = aktif_form.take() {
+                            formlar.push(f);
+                        }
+                    } else {
+                        // önceki form kapatılmadıysa onu da kaydet
+                        if let Some(f) = aktif_form.take() {
+                            formlar.push(f);
+                        }
+                        let metot = oznitelik(etiket, "method").unwrap_or_default().to_ascii_lowercase();
+                        let eylem = oznitelik(etiket, "action").unwrap_or_default();
+                        let action = match taban {
+                            Some((host, yol)) => url_coz(host, yol, if eylem.trim().is_empty() { yol } else { eylem.trim() })
+                                .unwrap_or_else(|| alloc::format!("https://{}{}", host, yol)),
+                            None => eylem,
+                        };
+                        aktif_form = Some(Form { action, metot: if metot == "post" { String::from("post") } else { String::from("get") }, alanlar: Vec::new() });
+                        cikti.push_str(&alloc::format!("[FORM {}: gönder {} ...]\n", formlar.len() + 1, formlar.len() + 1));
+                    }
+                    bosluk_bekliyor = false;
+                }
+                "input" if !kapanis => {
+                    if let Some(f) = aktif_form.as_mut() {
+                        let tur = oznitelik(etiket, "type").unwrap_or_default().to_ascii_lowercase();
+                        let ad = oznitelik(etiket, "name").unwrap_or_default();
+                        let deger = oznitelik(etiket, "value").unwrap_or_default();
+                        match tur.as_str() {
+                            "hidden" => {
+                                if !ad.is_empty() {
+                                    f.alanlar.push((ad, deger, false));
+                                }
+                            }
+                            "submit" | "button" | "image" | "reset" => {
+                                if !deger.is_empty() {
+                                    cikti.push_str(&alloc::format!(" [düğme: {}] ", deger));
+                                }
+                            }
+                            "checkbox" | "radio" | "file" => {}
+                            _ => {
+                                if !ad.is_empty() {
+                                    cikti.push_str(&alloc::format!(" [alan: {}] ", ad));
+                                    f.alanlar.push((ad, deger, true));
+                                }
+                            }
+                        }
+                    }
+                }
                 x if BLOK.contains(&x) => {
                     let cift = matches!(x, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "blockquote");
                     if !cikti.ends_with('\n') {
@@ -260,7 +321,10 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
     while satirlar.last().map_or(false, |s| s.is_empty()) {
         satirlar.pop();
     }
-    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar }
+    if let Some(f) = aktif_form.take() {
+        formlar.push(f);
+    }
+    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar }
 }
 
 /// Bir mantıksal satırı sözcük sınırlarında `g` sütuna sarar.
@@ -407,6 +471,58 @@ pub fn metin_coz(bayt: &[u8], icerik_turu: &str) -> String {
     String::from_utf8_lossy(bayt).into_owned()
 }
 
+/// Yüzde kodlaması (application/x-www-form-urlencoded): harf/rakam/-_.~ aynen, boşluk '+', gerisi %XX (UTF-8 baytları).
+pub fn url_kodla(s: &str) -> String {
+    let mut c = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => c.push(b as char),
+            b' ' => c.push('+'),
+            _ => c.push_str(&alloc::format!("%{:02X}", b)),
+        }
+    }
+    c
+}
+
+/// Yüzde kodunu çözer ('+' boşluk olur). Geçersiz diziler aynen bırakılır.
+pub fn url_kod_coz(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut cikti: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => cikti.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                match (char::from(b[i + 1]).to_digit(16), char::from(b[i + 2]).to_digit(16)) {
+                    (Some(h), Some(l)) => {
+                        cikti.push((h * 16 + l) as u8);
+                        i += 2;
+                    }
+                    _ => cikti.push(b'%'),
+                }
+            }
+            x => cikti.push(x),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&cikti).into_owned()
+}
+
+/// Arama motoru yönlendirmesi (duckduckgo.com/l/?uddg=<hedef>) gerçek hedefe çevrilir; diğer adresler aynen döner.
+pub fn yonlendirme_coz(url: &str) -> String {
+    if url.contains("duckduckgo.com/l/") {
+        if let Some(i) = url.find("uddg=") {
+            let r = &url[i + 5..];
+            let ham = r.split('&').next().unwrap_or("");
+            let hedef = url_kod_coz(ham);
+            if hedef.starts_with("http") {
+                return hedef;
+            }
+        }
+    }
+    String::from(url)
+}
+
 /// Açılış sınaması.
 pub fn sinama() -> bool {
     let varlik = varliklari_coz("a &amp; b &lt;c&gt; &#65;&#x42; &bilinmeyen; &") == "a & b <c> AB &bilinmeyen; &";
@@ -435,5 +551,19 @@ pub fn sinama() -> bool {
     let mut sarilmis = Vec::new();
     sar("bir iki üç dört beş", 9, &mut sarilmis);
     let sarma = sarilmis.len() == 3 && sarilmis[0] == "bir iki" && sarilmis[1] == "üç dört";
-    varlik && html_tamam && url && sarma
+    let form_sayfa = metne_cevir(
+        "<form action=\"/ara\" method=POST><input type=hidden name=a value=\"1 2\"><input name=q><input type=submit value=Git></form>",
+        40,
+        Some(("ornek.org", "/x")),
+    );
+    let form_tamam = form_sayfa.formlar.len() == 1
+        && form_sayfa.formlar[0].action == "https://ornek.org/ara"
+        && form_sayfa.formlar[0].metot == "post"
+        && form_sayfa.formlar[0].alanlar.len() == 2
+        && !form_sayfa.formlar[0].alanlar[0].2
+        && form_sayfa.formlar[0].alanlar[1].2;
+    let kodlama = url_kodla("çay & şeker=a b") == "%C3%A7ay+%26+%C5%9Feker%3Da+b"
+        && url_kod_coz("%C3%A7ay+%26+%C5%9Feker%3Da+b") == "çay & şeker=a b"
+        && yonlendirme_coz("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fornek.org%2Fa%3Fb%3D1&rut=x") == "https://ornek.org/a?b=1";
+    varlik && html_tamam && url && sarma && form_tamam && kodlama
 }

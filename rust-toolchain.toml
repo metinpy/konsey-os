@@ -1,4 +1,6 @@
 [toolchain]
-channel = "nightly"
+# Tarihe SABİTLENDİ (tekrarlanabilir derleme, SARTNAME G11). Bu tarihli nightly, önceki "nightly" ile aynı derleyicidir
+# (rustc commit e25a27c333ec51e8c440bb867f8f2995dcca69c3, 2026-12-10). Güncellemek bilinçli bir karardır: bkz. YAMA_TAKIBI.md
+channel = "nightly-2026-12-11"
 components = ["rust-src", "llvm-tools-preview"]
 targets = ["x86_64-unknown-none"]

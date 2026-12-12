@@ -1,3 +1,5 @@
+cargo-features = ["trim-paths"]
+
 [workspace]
 resolver = "2"
 members = ["kernel", "boot", "user"]
@@ -6,3 +8,6 @@ members = ["kernel", "boot", "user"]
 panic = "abort"
 opt-level = "s"
 lto = true
+# Çıktıya gömülen dosya yollarını (araç zinciri dizini, cargo kayıt defteri, çalışma dizini) kırpar: tekrarlanabilir
+# derleme için şart (farklı makine/dizin/araç zinciri adı aynı ikiliyi vermeli).
+trim-paths = "all"

@@ -1,14 +1,17 @@
 //! Tor üzerinden HTTPS (SARTNAME T5 sonrası): `tor_baglan` akışı + web kipi TLS (gerçek sertifika doğrulaması).
 //! İstek HTTP/1.0 ile yapılır (parçalı aktarım yok; yanıt bağlantı kapanana kadar gelir). Ad çözümlemeyi çıkış rölesi
 //! yapar. İstemci tanımlayıcısı Tor Browser'ınkiyle aynıdır (anonimlik kümesi: tek tip User-Agent).
-//! SINIRLAR: yönlendirme izlenmez, sıkıştırma yok (identity), 2 MiB üst sınır, çerez/oturum yok, JavaScript yok.
+//! SINIRLAR: sıkıştırma yok (identity), 2 MiB üst sınır, JavaScript yok. Yönlendirme (yalnızca https), GET/POST ve
+//! RAM'de oturum çerezleri vardır.
 //! Kök sertifikalar `webpki-roots` (Mozilla) paketinden gelir; bu paket denetlenmemiş bir tedarik zinciri bağımlılığıdır.
 use crate::tls::{self, BaytAkisi};
 use crate::tor_akis;
 use crate::tor_dizin::Onyukleme;
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use spin::Mutex;
 
 pub struct Yanit {
     pub durum: String,
@@ -50,19 +53,120 @@ impl Yanit {
     }
 }
 
-/// Tam bir URL'yi (`https://...`; `http://` https'e yükseltilir) getirir; en çok 5 yönlendirmeyi izler. Her adım
-/// YENİ bir devredir. Döner: (son yanıt, son URL). Yalnızca https yönlendirmeleri izlenir.
+// ---------------------------------------------------------------- çerezler (yalnızca RAM, oturum boyunca)
+
+/// Çerez kavanozu: ana bilgisayar -> (ad, değer). YALNIZCA RAM'de; yeniden başlatınca/kapatınca silinir. Yalnızca
+/// sayfanın kendi ana bilgisayarına gönderilir (Domain özniteliği yok sayılır, "host-only"); üçüncü taraf kaynak
+/// yüklenmediği için üçüncü taraf çerezi oluşmaz. Süre/Secure/HttpOnly/SameSite yok sayılır (yalnızca Max-Age=0 siler).
+static CEREZLER: Mutex<BTreeMap<String, Vec<(String, String)>>> = Mutex::new(BTreeMap::new());
+const CEREZ_HOST_EN_FAZLA: usize = 50;
+const CEREZ_ANAHTAR_EN_FAZLA: usize = 30;
+
+pub fn cerezleri_sil() {
+    CEREZLER.lock().clear();
+}
+
+/// (ana bilgisayar, çerez sayısı) listesi.
+pub fn cerez_ozeti() -> Vec<(String, usize)> {
+    CEREZLER.lock().iter().map(|(h, v)| (h.clone(), v.len())).collect()
+}
+
+fn cerez_header(host: &str) -> Option<String> {
+    let c = CEREZLER.lock();
+    let v = c.get(host)?;
+    if v.is_empty() {
+        return None;
+    }
+    let parcalar: Vec<String> = v.iter().map(|(a, d)| format!("{}={}", a, d)).collect();
+    Some(parcalar.join("; "))
+}
+
+fn cerez_kaydet(host: &str, set_cookie: &str) {
+    let mut parcalar = set_cookie.split(';');
+    let Some((ad, deger)) = parcalar.next().and_then(|p| p.split_once('=')) else { return };
+    let (ad, deger) = (ad.trim(), deger.trim());
+    if ad.is_empty() || ad.len() > 100 || deger.len() > 4096 {
+        return;
+    }
+    let sil = parcalar.any(|p| {
+        let p = p.trim().to_ascii_lowercase();
+        p == "max-age=0" || p.starts_with("max-age=-")
+    }) || deger.is_empty() && false;
+    let mut c = CEREZLER.lock();
+    if !c.contains_key(host) && c.len() >= CEREZ_HOST_EN_FAZLA {
+        return;
+    }
+    let v = c.entry(String::from(host)).or_default();
+    v.retain(|(a, _)| a != ad);
+    if !sil && v.len() < CEREZ_ANAHTAR_EN_FAZLA {
+        v.push((String::from(ad), String::from(deger)));
+    }
+}
+
+/// Açılış sınaması: çerez kavanozu (kaydet, üzerine yaz, Max-Age=0 ile sil, ana bilgisayar yalıtımı).
+pub fn cerez_sinama() -> bool {
+    let h = "sinama.test";
+    let diger = "baska.test";
+    cerez_kaydet(h, "a=1; Path=/; HttpOnly; Secure");
+    cerez_kaydet(h, "b=2");
+    let ilk = cerez_header(h) == Some(String::from("a=1; b=2"));
+    cerez_kaydet(h, "a=3");
+    let uzerine = cerez_header(h) == Some(String::from("b=2; a=3"));
+    cerez_kaydet(h, "b=; Max-Age=0");
+    let silindi = cerez_header(h) == Some(String::from("a=3"));
+    let yalitim = cerez_header(diger).is_none();
+    {
+        let mut c = CEREZLER.lock();
+        c.remove(h);
+    }
+    ilk && uzerine && silindi && yalitim && cerez_header(h).is_none()
+}
+
+impl Yanit {
+    /// Aynı adlı tüm başlıkların değerleri (ör. birden çok Set-Cookie).
+    pub fn basliklar_hepsi(&self, ad: &str) -> Vec<&str> {
+        self.basliklar
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let (a, d) = l.split_once(':')?;
+                if a.trim().eq_ignore_ascii_case(ad) {
+                    Some(d.trim())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------- istekler
+
+/// Tam bir URL'yi (`https://...`; `http://` https'e yükseltilir) getirir; en çok 5 yönlendirmeyi izler.
+/// Döner: (son yanıt, son URL).
 pub async fn getir_yonlendirmeli(o: &Onyukleme, url: &str) -> Result<(Yanit, String), String> {
+    istek_yonlendirmeli(o, url, "GET", None).await
+}
+
+/// `metot` ("GET"/"POST") ile istek yapar ve yönlendirmeleri izler. 301/302/303 sonrası GET'e geçilir (gövde atılır);
+/// 307/308 metodu ve gövdeyi korur. Her adım YENİ bir devredir. Yalnızca https.
+pub async fn istek_yonlendirmeli(o: &Onyukleme, url: &str, metot: &str, govde: Option<Vec<u8>>) -> Result<(Yanit, String), String> {
     let mut simdiki = String::from(url);
+    let mut metot = String::from(metot);
+    let mut govde = govde;
     for _ in 0..6 {
         let (host, port, yol) = crate::html::url_ayristir(&simdiki).ok_or_else(|| format!("geçersiz adres: {}", simdiki))?;
-        let y = crate::gorev::zaman_asimi(120_000, https_getir_port(o, &host, port, &yol))
+        let y = crate::gorev::zaman_asimi(120_000, https_istek(o, &host, port, &yol, &metot, govde.as_deref()))
             .await
             .ok_or_else(|| String::from("sayfa getirme zaman aşımı (120 sn)"))??;
         let kod = y.durum_kodu();
         if matches!(kod, 301 | 302 | 303 | 307 | 308) {
             let konum = y.baslik("location").ok_or_else(|| String::from("yönlendirme var ama Location başlığı yok"))?;
             let tam = crate::html::url_coz(&host, &yol, konum).ok_or_else(|| format!("yönlendirme hedefi geçersiz: {}", konum))?;
+            if matches!(kod, 301 | 302 | 303) {
+                metot = String::from("GET");
+                govde = None;
+            }
             if tam.to_ascii_lowercase().starts_with("http://") {
                 // düz HTTP'ye DÜŞÜRME yok: https'e yükselt
                 simdiki = format!("https://{}", &tam[7..]);
@@ -78,17 +182,37 @@ pub async fn getir_yonlendirmeli(o: &Onyukleme, url: &str) -> Result<(Yanit, Str
 
 /// `https://ana_bilgisayar<yol>` adresini Tor üzerinden getirir. Sertifika doğrulanamazsa Err döner.
 pub async fn https_getir(o: &Onyukleme, ana_bilgisayar: &str, yol: &str) -> Result<Yanit, String> {
-    https_getir_port(o, ana_bilgisayar, 443, yol).await
+    https_istek(o, ana_bilgisayar, 443, yol, "GET", None).await
 }
 
 pub async fn https_getir_port(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &str) -> Result<Yanit, String> {
+    https_istek(o, ana_bilgisayar, port, yol, "GET", None).await
+}
+
+/// Tek bir HTTPS isteği (yönlendirme izlemez). Çerez kavanozundan Cookie gönderir, Set-Cookie'leri kaydeder.
+pub async fn https_istek(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &str, metot: &str, govde: Option<&[u8]>) -> Result<Yanit, String> {
     let akis = tor_akis::tor_baglan(o, ana_bilgisayar, port).await?;
     let mut t = tls::baglan_web(akis, ana_bilgisayar).await.map_err(|e| format!("TLS/sertifika: {:?}", e))?;
-    let istek = format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-        yol, ana_bilgisayar, KULLANICI_AJANI
+    let mut istek = format!(
+        "{} {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: identity\r\n",
+        metot, yol, ana_bilgisayar, KULLANICI_AJANI
     );
-    t.yaz_hepsi(istek.as_bytes()).await.map_err(|e| format!("yazma: {:?}", e))?;
+    if let Some(c) = cerez_header(ana_bilgisayar) {
+        istek.push_str(&format!("Cookie: {}\r\n", c));
+    }
+    if let Some(g) = govde {
+        istek.push_str(&format!(
+            "Origin: https://{}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
+            ana_bilgisayar,
+            g.len()
+        ));
+    }
+    istek.push_str("Connection: close\r\n\r\n");
+    let mut tum_istek = istek.into_bytes();
+    if let Some(g) = govde {
+        tum_istek.extend_from_slice(g);
+    }
+    t.yaz_hepsi(&tum_istek).await.map_err(|e| format!("yazma: {:?}", e))?;
     let mut tum: Vec<u8> = Vec::new();
     let mut tampon = [0u8; 4096];
     loop {
@@ -114,5 +238,9 @@ pub async fn https_getir_port(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yo
     let basliklar = String::from_utf8_lossy(&tum[..bas_sonu]).into_owned();
     let durum = basliklar.lines().next().unwrap_or("").into();
     let govde = tum[bas_sonu + 4..].to_vec();
-    Ok(Yanit { durum, basliklar, govde })
+    let y = Yanit { durum, basliklar, govde };
+    for c in y.basliklar_hepsi("set-cookie") {
+        cerez_kaydet(ana_bilgisayar, c);
+    }
+    Ok(y)
 }
