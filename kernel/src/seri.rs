@@ -32,6 +32,8 @@ fn gonderebilir() -> bool {
 }
 
 pub fn bayt_yaz(b: u8) {
+    #[cfg(feature = "rapor")]
+    crate::rapor::bayt(b);
     while !gonderebilir() {}
     unsafe { outb(COM1, b) }
 }

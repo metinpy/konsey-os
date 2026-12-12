@@ -314,6 +314,14 @@ impl Ag {
         }
     }
 
+    #[cfg(feature = "rapor")]
+    pub(crate) fn suzgecsiz_gonder(&mut self, cerceve: &[u8]) {
+        match self {
+            Ag::Virtio(v) => v.gonder_ham(cerceve),
+            Ag::E1000(e) => e.gonder_ham(cerceve),
+        }
+    }
+
     /// TEK ÇIKIŞ NOKTASI (T6): çıkış filtresinden geçemeyen çerçeve cihaza HİÇ verilmez.
     pub fn gonder(&mut self, cerceve: &[u8]) {
         if !crate::cikis::filtre(cerceve) {

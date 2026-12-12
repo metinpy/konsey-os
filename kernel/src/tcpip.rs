@@ -77,6 +77,15 @@ pub fn baglanti_var() -> bool {
 }
 
 /// Aygıtın (rastgele) MAC adresi.
+/// Yalnızca sınama imajı: çerçeveyi çıkış filtresini atlayarak gönderir.
+#[cfg(feature = "rapor")]
+pub fn suzgecsiz_gonder(cerceve: &[u8]) -> bool {
+    let Some(mut y) = YIGIN.try_lock() else { return false };
+    let Some(y) = y.as_mut() else { return false };
+    y.cihaz.suzgecsiz_gonder(cerceve);
+    true
+}
+
 pub fn mac() -> Option<[u8; 6]> {
     YIGIN.lock().as_ref().map(|y| y.cihaz.mac())
 }

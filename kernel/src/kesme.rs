@@ -191,6 +191,8 @@ pub fn tus_modal_oku() -> Option<Tus> {
         }
         let c = t.veri[t.bas];
         t.bas = (t.bas + 1) % TAMPON_BOYUTU;
+        #[cfg(feature = "rapor")]
+        crate::rapor::TUS_SAYISI.fetch_add(1, Ordering::Relaxed);
         Some(c)
     })
 }

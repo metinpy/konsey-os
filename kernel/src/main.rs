@@ -58,6 +58,8 @@ mod kullanici;
 mod kesme;
 mod masaustu;
 mod pci;
+#[cfg(feature = "rapor")]
+mod rapor;
 mod resim;
 mod rng;
 mod seri;
@@ -336,6 +338,11 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     if let Some(e) = ekran::EKRAN.lock().as_mut() {
         e.gecmis_ac();
         e.sil();
+    }
+    #[cfg(feature = "rapor")]
+    {
+        yazdirln!("\x04SINAMA SÜRÜMÜ: günlük ve donanım durumu yerel ağa yayınlanıyor. ANONİM DEĞİLDİR.\x02");
+        gorev::baslat(rapor::gorev());
     }
     gorev::baslat(kabuk::calistir(ag_acik));
     gorev::calistir()
@@ -630,6 +637,8 @@ fn panik(bilgi: &PanicInfo) -> ! {
             let _ = writeln!(e, "\nÇEKİRDEK PANİĞİ: {}", bilgi);
         }
     }
+    #[cfg(feature = "rapor")]
+    rapor::gonder();
     loop {
         x86_64::instructions::hlt();
     }

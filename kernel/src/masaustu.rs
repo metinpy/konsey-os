@@ -1254,6 +1254,15 @@ fn isle() {
     let mut basma = false;
     let mut birakma = false;
     while let Some(ev) = fare::olay_oku() {
+        #[cfg(feature = "rapor")]
+        {
+            if ev.dx != 0 || ev.dy != 0 {
+                crate::rapor::FARE_SAYISI.fetch_add(1, Ordering::Relaxed);
+            }
+            if ev.dugme != 0 {
+                crate::rapor::DUGME_SAYISI.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         d.fx = (d.fx + ev.dx * hiz).clamp(0, d.w as i32 - 1);
         d.fy = (d.fy + ev.dy * hiz).clamp(0, d.h as i32 - 1);
         hareket |= ev.dx != 0 || ev.dy != 0;
