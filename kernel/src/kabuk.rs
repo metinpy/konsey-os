@@ -109,7 +109,7 @@ pub async fn calistir(ag_acik: bool) {
     let (s, _) = boyut();
     yazdirln!("\x01KonseyOS\x02 {} - Tor üzerinden anonim, Türkçe, Rust ile sıfırdan yazılmış araştırma çekirdeği", env!("CARGO_PKG_VERSION"));
     yazdirln!("{}", "=".repeat(s.min(100)));
-    uyari("Araştırma amaçlıdır: denetlenmedi, yalnızca sanal makinede denendi. Gerçek anonimlik ihtiyacı için KULLANMAYIN.");
+    uyari("Araştırma amaçlıdır: denetlenmedi, gerçek donanımda henüz yeterince sınanmadı. Gerçek anonimlik ihtiyacı için KULLANMAYIN.");
     yazdirln!("Başlamak için \x01baglan\x02 (Tor'a bağlan), sonra \x01getir check.torproject.org/api/ip\x02. Komutlar: \x01yardim\x02");
     yazdirln!("Alttaki düğmeleri fareyle kullanabilir ya da komut yazabilirsiniz. Pencereyi başlığından sürükleyerek taşıyın.");
     if !ag_acik {

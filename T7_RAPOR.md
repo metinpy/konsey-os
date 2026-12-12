@@ -136,3 +136,11 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - ÖLÇÜLDÜ: `e1000.rs` (çekirdektekiyle aynı dosya) Lifebook E754'ün Intel I217-LM kartında `nicsina` programıyla çalıştırıldı: kurulum 1,7 sn, bağlantı var, DHCP teklifi alındı. PHY adresi 2 (1 değil): adres arama gerekliymiş.
 - Bağlantı 10 Mbit kuruldu; aynı kabloda Linux sürücüsü de 10 Mbit kuruyordu (kablo ya da port).
 - Sınırlar: kart önceden Linux tarafından başlatılmıştı; çekirdeğin kendisi bu makinede soğuk açılışla henüz denenmedi. Yalnızca birkaç çerçeve alındı; yük altında sınanmadı.
+
+## Güncelleme 11: Lifebook E754 uyumluluğu
+
+- Gerçek makineden okunan: i5-4210M (SMEP var, SMAP ve RDSEED yok), UEFI, Secure Boot kapalı, eDP 1920x1080, PS/2 klavye + Synaptics dokunmatik, Intel 8 serisi xHCI, I217-LM. VT-d yok.
+- ÖLÇÜLDÜ (gerçek ACPI tabloları, ana makinede): kapatma ayrıştırıcısı S5=(7,7), PM1a=0x1804 okudu; sıfırlama yazmacı destekli. Kapatmanın kendisi makinede denenmedi.
+- ÖLÇÜLDÜ (QEMU, benzer profil: Haswell, RDSEED/SMAP yok, virtio-rng yok, 5 GB, 1920x1080, UEFI, PS/2, e1000e): açılış, masaüstü, klavye, fare, ağ, Tor bağlantısı ve `ip`.
+- Eklendi: Intel xHCI port yönlendirmesi (XUSB2PR); QEMU'da etkisiz, gerçek donanımda sınanmadı.
+- Rastgelelik bu makinede tek kaynağa (RDRAND) dayanır; RDSEED ve virtio-rng yoktur.

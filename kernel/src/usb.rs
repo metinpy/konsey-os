@@ -598,6 +598,19 @@ fn devret(x: &Xhci) {
     }
 }
 
+/// Intel 7/8/9 serisi yonga setlerinde USB portları açılışta EHCI'ye bağlı olabilir; xHCI'ye yönlendirilmezse
+/// harici klavye/fare görünmez. Linux'un `usb_enable_intel_xhci_ports` adımının karşılığı (QEMU'da etkisizdir).
+fn intel_portlari_yonlendir(a: &pci::Aygit) {
+    if a.satici != 0x8086 || !matches!(a.urun, 0x1E31 | 0x8C31 | 0x8CB1 | 0x9C31 | 0x9CB1) {
+        return;
+    }
+    let oku = |ofs| pci::oku32(a.yol, a.aygit, a.islev, ofs);
+    let yaz = |ofs, v| pci::yaz32(a.yol, a.aygit, a.islev, ofs, v);
+    yaz(0xD8, oku(0xDC)); // USB3_PSSEN <- USB3PRM
+    yaz(0xD0, oku(0xD4)); // XUSB2PR <- XUSB2PRM
+    bekle_ms(20);
+}
+
 fn dene(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: VirtAddr, a: &pci::Aygit, sira: usize) -> Result<Xhci, &'static str> {
     let dusuk = pci::bar(a, 0);
     if dusuk & 1 != 0 {
@@ -642,6 +655,7 @@ fn dene(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: 
         ad: format!("{:04x}:{:04x}", a.satici, a.urun),
     };
     devret(&x);
+    intel_portlari_yonlendir(a);
     // durdur ve sıfırla
     let cmd = x.o32(x.op);
     x.y32(x.op, cmd & !1);

@@ -26,7 +26,7 @@ pub fn oku32(y: u8, a: u8, i: u8, ofs: u8) -> u32 {
     }
 }
 
-fn yaz32(y: u8, a: u8, i: u8, ofs: u8, deger: u32) {
+pub fn yaz32(y: u8, a: u8, i: u8, ofs: u8, deger: u32) {
     unsafe {
         Port::<u32>::new(0xCF8).write(adres(y, a, i, ofs));
         Port::<u32>::new(0xCFC).write(deger);

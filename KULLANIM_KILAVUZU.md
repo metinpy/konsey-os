@@ -78,3 +78,9 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 
 - **Intel AMT/ME'yi BIOS'tan kapatın** (varsa "AMT", "Intel ME", "vPro"). Bu iş makinelerinde yönetim işlemcisi ağ kartını işletim sisteminden bağımsız kullanabilir ve cihazın gerçek kimliğiyle görünebilir; KonseyOS bunu engelleyemez.
 - Kabloyu açmadan önce takın. Ağ görünmezse Kabuk'ta `ag` yazın ve çıkan "Ağ kartı / PCH / PHY" satırlarının fotoğrafını gönderin.
+
+## Fujitsu Lifebook E754
+
+- **UEFI imajını** kullanın (`konseyos-gui-uefi.img`). Secure Boot kapalı olmalı.
+- F12 ile USB bellekten açın; kablo takılı olsun.
+- Dahili klavye ve dokunmatik yüzey PS/2 üzerinden çalışır. Wi-Fi sürücüsü yoktur.
