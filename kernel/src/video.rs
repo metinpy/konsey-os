@@ -365,10 +365,25 @@ impl Video {
         self.ses.is_some()
     }
 
-    /// `i`. görüntü örneğini Annex-B biçimine çevirir (ilk örnekte SPS/PPS öne eklenir). Henüz gelmediyse `false`.
-    fn annex_b(&self, veri: &[u8], i: usize, hedef: &mut Vec<u8>) -> bool {
+    /// Örnek bir IDR karesi mi (çözme buradan başlayabilir).
+    fn anahtar_mi(&self, veri: &[u8], i: usize) -> bool {
+        let Some(o) = self.goruntu.ornekler.get(i) else { return false };
+        let Some(mut v) = o.ofset.checked_add(o.boy).and_then(|s| veri.get(o.ofset..s)) else { return false };
+        while let Some(l) = be(v, 0, self.nal_boyu) {
+            let son = self.nal_boyu.saturating_add(l as usize);
+            let Some(nal) = v.get(self.nal_boyu..son) else { break };
+            if nal.first().is_some_and(|b| b & 0x1F == 5) {
+                return true;
+            }
+            v = &v[son..];
+        }
+        false
+    }
+
+    /// `i`. görüntü örneğini Annex-B biçimine çevirir (`bas` ise SPS/PPS öne eklenir). Henüz gelmediyse `false`.
+    fn annex_b(&self, veri: &[u8], i: usize, bas: bool, hedef: &mut Vec<u8>) -> bool {
         hedef.clear();
-        if i == 0 {
+        if bas {
             hedef.extend_from_slice(&self.parametreler);
         }
         let o = &self.goruntu.ornekler[i];
@@ -467,6 +482,8 @@ pub struct Oynatici {
     pub video: Video,
     cozucu: Decoder,
     sira: usize,
+    /// Çözücüye verilen ilk örnek (başa SPS/PPS eklenir).
+    ilk: usize,
     /// Çözülmüş ama henüz gösterilmemiş kareler (gösterim zamanıyla).
     bekleyen: Vec<(u64, YuvFrame)>,
     tampon: Vec<u8>,
@@ -485,18 +502,36 @@ fn ses_cozucu(video: &Video) -> Option<AacDecoder> {
 impl Oynatici {
     pub fn yeni(video: Video) -> Self {
         let ses = ses_cozucu(&video);
-        Oynatici { video, cozucu: Decoder::new(), sira: 0, bekleyen: Vec::new(), tampon: Vec::new(), ses_cozucu: ses, ses_sira: 0, ses_yer: 0, ses_onceki: [0; 2] }
+        Oynatici { video, cozucu: Decoder::new(), sira: 0, ilk: 0, bekleyen: Vec::new(), tampon: Vec::new(), ses_cozucu: ses, ses_sira: 0, ses_yer: 0, ses_onceki: [0; 2] }
     }
 
     /// Başa sar.
     pub fn bastan(&mut self) {
         self.cozucu = Decoder::new();
         self.sira = 0;
+        self.ilk = 0;
         self.bekleyen.clear();
         self.ses_cozucu = ses_cozucu(&self.video);
         self.ses_sira = 0;
         self.ses_yer = 0;
         self.ses_onceki = [0; 2];
+    }
+
+    /// `hedef_ms` anına atlar ve oynatmanın sürdüreceği anı döndürür. Henüz inmemiş yere atlanmaz: inen son
+    /// kareye gidilir. Çözme, hedeften önceki anahtar kareden (IDR) başlar; aradaki kareleri çağıran atlar.
+    pub fn atla(&mut self, veri: &[u8], hedef_ms: u64) -> u64 {
+        let o = &self.video.goruntu.ornekler;
+        let var = |i: &usize| o[*i].ofset.checked_add(o[*i].boy).is_some_and(|s| s <= veri.len());
+        let ust = (0..o.len()).rev().find(|i| o[*i].pts <= hedef_ms && var(i)).unwrap_or(0);
+        let bas = (0..=ust).rev().find(|&i| self.video.anahtar_mi(veri, i)).unwrap_or(0);
+        let an = o.get(ust).map_or(0, |o| o.pts);
+        self.bastan();
+        self.sira = bas;
+        self.ilk = bas;
+        if let Some(ses) = self.video.ses.as_ref() {
+            self.ses_sira = ses.ornekler.partition_point(|s| s.pts < an);
+        }
+        an
     }
 
     /// Sıradaki ses paketini çözüp `pcm`e 48 kHz iki kanallı 16 bit olarak EKLER.
@@ -535,7 +570,7 @@ impl Oynatici {
     pub fn sonraki(&mut self, veri: &[u8], tam: bool) -> Result<Sonraki, &'static str> {
         self.video.guncelle(veri)?;
         while self.bekleyen.len() <= DIZME {
-            if self.sira >= self.video.goruntu.ornekler.len() || !self.video.annex_b(veri, self.sira, &mut self.tampon) {
+            if self.sira >= self.video.goruntu.ornekler.len() || !self.video.annex_b(veri, self.sira, self.sira == self.ilk, &mut self.tampon) {
                 if !tam {
                     return Ok(Sonraki::Bekle);
                 }

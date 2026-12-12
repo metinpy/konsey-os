@@ -88,6 +88,13 @@ pub struct Tarayici {
     pub video_duraklat: bool,
     /// Bitmiş videoyu başa sarma isteği.
     video_bastan: bool,
+    /// İstenen sarma hedefi (ms), son gösterilen an ve toplam süre.
+    video_atla: Option<u64>,
+    pub video_konum: u64,
+    pub video_sure: u64,
+    /// Video tuşları (boşluk, oklar, M, F) etkin mi: adres kutusuna tıklanınca kapanır.
+    pub video_kisayol: bool,
+    pub video_tam: bool,
     gecmis: VecDeque<String>,
     su_an: Option<String>,
     istek: Option<(String, bool, Option<Vec<u8>>)>, // (hedef, geçmişe eklensin mi, POST gövdesi)
@@ -123,6 +130,11 @@ pub static TARAYICI: Mutex<Tarayici> = Mutex::new(Tarayici {
     video_alani: (640, 360),
     video_duraklat: false,
     video_bastan: false,
+    video_atla: None,
+    video_konum: 0,
+    video_sure: 0,
+    video_kisayol: false,
+    video_tam: false,
     gecmis: VecDeque::new(),
     su_an: None,
     istek: None,
@@ -488,6 +500,21 @@ pub fn video_dugme() -> bool {
     true
 }
 
+/// Videoyu bulunduğu yerden `fark_ms` kadar ileri/geri sarar.
+pub fn video_sar(fark_ms: i64) {
+    let mut t = TARAYICI.lock();
+    let simdiki = t.video_atla.unwrap_or(t.video_konum);
+    let hedef = simdiki.saturating_add_signed(fark_ms).min(t.video_sure.saturating_sub(200));
+    t.video_atla = Some(hedef);
+}
+
+/// Videonun `binde`/1000 noktasına sarar (ilerleme çubuğuna tıklama).
+pub fn video_oran(binde: u64) {
+    let mut t = TARAYICI.lock();
+    let hedef = (t.video_sure * binde.min(1000) / 1000).min(t.video_sure.saturating_sub(200));
+    t.video_atla = Some(hedef);
+}
+
 struct Oynatma {
     /// Dosya başlığı (moov) henüz gelmediyse None.
     oy: Option<video::Oynatici>,
@@ -514,6 +541,10 @@ struct Oynatma {
     /// Ses halkası boşaldı: yarım saniyelik veri birikene kadar halkaya yazılmaz (kesik kesik çalmasın).
     tamponluyor: bool,
     atlanan: u32,
+    /// Sarma sonrası: bu andan önceki kareler gösterilmez.
+    atlama: Option<u64>,
+    /// Ses saatinin başladığı video anı (ms).
+    taban: u64,
 }
 
 impl Drop for Oynatma {
@@ -540,15 +571,22 @@ fn video_sayfasi(no: u32, ad: &str) -> Oynatma {
     t.video = Some(resim::Resim { g: 0, y: 0, rgb: Vec::new() });
     t.video_duraklat = false;
     t.video_bastan = false;
+    t.video_atla = None;
+    t.video_konum = 0;
+    t.video_sure = 0;
+    t.video_kisayol = true;
+    t.video_tam = false;
     t.durum = format!("İndiriliyor: {}", ad);
     t.yukleniyor = false;
     t.surum += 1;
-    Oynatma { oy: None, no, ad: ad.to_string(), sayfa_no: t.sayfa_no, baslangic: 0, konum: 0, durdu: true, bitti: false, sirada: None, kare: 0, ilk_an: 0, son_bilgi: 0, ses_bas: None, pcm: Vec::new(), ses_caliyor: false, ses_tukendi: false, tamponluyor: false, atlanan: 0 }
+    Oynatma { oy: None, no, ad: ad.to_string(), sayfa_no: t.sayfa_no, baslangic: 0, konum: 0, durdu: true, bitti: false, sirada: None, kare: 0, ilk_an: 0, son_bilgi: 0, ses_bas: None, pcm: Vec::new(), ses_caliyor: false, ses_tukendi: false, tamponluyor: false, atlanan: 0, atlama: None, taban: 0 }
 }
 
 impl Oynatma {
     fn durum_yaz(&self, t: &mut Tarayici, ne: &str) {
         let toplam = self.oy.as_ref().map_or(0, |o| o.video.sure_ms);
+        t.video_konum = self.konum;
+        t.video_sure = toplam;
         let toplam = if toplam == 0 { String::from("--:--") } else { sure_yaz(toplam) };
         let tus = if t.video_duraklat || self.bitti { "oynat" } else { "durdur" };
         t.durum = format!("{}  {} / {}   (Boşluk: {})", ne, sure_yaz(self.konum), toplam, tus);
@@ -695,6 +733,38 @@ impl Oynatma {
         }
     }
 
+    /// Sarma isteğini uygular: ses halkası boşaltılır, saat hedeften yeniden başlar.
+    fn atla(&mut self, hedef: u64) {
+        let Some(o) = self.oy.as_mut() else { return };
+        let an = {
+            let a = AKIS.lock();
+            if a.no != self.no {
+                return;
+            }
+            o.atla(&a.veri, hedef)
+        };
+        self.saati_sifirla();
+        self.sirada = None;
+        self.bitti = false;
+        self.konum = an;
+        self.taban = an;
+        self.atlama = Some(an);
+        // kare çizilmeden gelen ikinci sarma da yeni andan saysın
+        TARAYICI.lock().video_konum = an;
+    }
+
+    fn saati_sifirla(&mut self) {
+        ses::sifirla();
+        self.durdu = true;
+        self.kare = 0;
+        self.ses_bas = None;
+        self.ses_caliyor = false;
+        self.ses_tukendi = false;
+        self.tamponluyor = false;
+        self.atlanan = 0;
+        self.pcm.clear();
+    }
+
     /// Zamanı geldiyse bir kare gösterir. `Err`: oynatma sürdürülemiyor.
     fn adim(&mut self) -> Result<(), String> {
         let (duraklat, dugme, alan) = {
@@ -704,6 +774,10 @@ impl Oynatma {
         };
         // çalınan bölge her turda silinsin (duraklatılmışken de)
         let _ = ses::bekleyen_kare();
+        let istek = if self.oy.is_some() { TARAYICI.lock().video_atla.take() } else { None };
+        if let Some(h) = istek {
+            self.atla(h);
+        }
         if self.bitti {
             // görüntü bittiyse sesin kalanı da çalınır
             if self.ses_caliyor && !self.ses_tukendi {
@@ -722,14 +796,10 @@ impl Oynatma {
                 o.bastan();
             }
             self.bitti = false;
-            self.durdu = true;
             self.konum = 0;
-            self.kare = 0;
-            ses::sifirla();
-            self.ses_bas = None;
-            self.ses_caliyor = false;
-            self.ses_tukendi = false;
-            self.pcm.clear();
+            self.taban = 0;
+            self.atlama = None;
+            self.saati_sifirla();
             return Ok(());
         }
         if !GORUNUR.load(Ordering::Relaxed) || (duraklat && self.kare > 0) {
@@ -743,6 +813,24 @@ impl Oynatma {
         if self.sirada.is_none() && !self.hazirla_kare()? {
             return Ok(());
         }
+        // sarmadan sonra anahtar kareyle hedef arasındaki kareler çözülür ama gösterilmez
+        if let Some(h) = self.atlama {
+            for _ in 0..8 {
+                if !self.sirada.as_ref().is_some_and(|s| s.0 < h) {
+                    break;
+                }
+                if let (Some((_, k)), Some(o)) = (self.sirada.take(), self.oy.as_mut()) {
+                    o.geri_ver(k);
+                }
+                if !self.hazirla_kare()? {
+                    return Ok(());
+                }
+            }
+            if self.sirada.as_ref().is_some_and(|s| s.0 < h) {
+                return Ok(());
+            }
+            self.atlama = None;
+        }
         let Some((pts, _)) = self.sirada else { return Ok(()) };
         let simdi = gorev::simdi_ms();
         if self.sesli() && !self.ses_tukendi {
@@ -750,7 +838,7 @@ impl Oynatma {
             let bas = *self.ses_bas.get_or_insert_with(ses::calinan_kare);
             self.ses_yonet();
             self.durdu = false;
-            let konum = ses::calinan_kare().saturating_sub(bas) * 1000 / video::SES_HZ as u64;
+            let konum = self.taban + ses::calinan_kare().saturating_sub(bas) * 1000 / video::SES_HZ as u64;
             if konum < pts {
                 return Ok(());
             }

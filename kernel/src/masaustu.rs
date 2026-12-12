@@ -99,6 +99,8 @@ struct Durum {
     son_tarayici: u32,
     /// Son tam çizimdeki video sayfası ve kare boyutu.
     son_video: Option<(u32, Option<(usize, usize)>)>,
+    /// Video tam ekranda mı.
+    tam_ekran: bool,
     baslik_h: usize,
     pad: usize,
     dugmeler: Vec<Dugme>,
@@ -544,11 +546,14 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let govde = 0x14221d;
     t.dikdortgen(p.x + o, p.y + d.baslik_h + 38 * o, p.g - 2 * o, p.h.saturating_sub(d.baslik_h + 38 * o + 6 * o), govde);
     let mut b = TARAYICI.lock();
-    b.video_alani = (sutun * cw, satir * 20 * o);
+    // videonun altında ilerleme çubuğuna yer kalır
+    b.video_alani = (sutun * cw, (satir * 20 * o).min((p.y + p.h).saturating_sub(y + 40 * o)));
     if let Some(v) = b.video.as_ref() {
         // video karesi alanın ortasına
         let vx = x + (sutun * cw).saturating_sub(v.g) / 2;
         t.resim(vx, y as isize, v.g, v.y, &v.rgb, 1, y, y + satir * 20 * o, sutun * cw);
+        let (cx, cy, cg, ch) = cubuk_kutusu(d, p);
+        cubuk_ciz(t, cx, cy, cg, ch, b.video_konum, b.video_sure);
     }
     for (i, s) in b.satirlar.iter().skip(b.kaydirma).take(satir).enumerate() {
         let ly = y + i * 20 * o;
@@ -628,10 +633,145 @@ fn tarayici_odakta(d: &Durum) -> bool {
 /// Durum satırı; video sayfasında ses düzeyi de yazılır.
 fn durum_metni(b: &tarayici::Tarayici) -> String {
     if b.video.is_some() && crate::ses::var() {
-        format!("{}   Ses %{} (↑↓ ayarla, M sustur)", b.durum, crate::ses::duzey())
+        format!("{}   Ses %{} (↑↓, M)   ←→ sar   F tam ekran", b.durum, crate::ses::duzey())
     } else {
         b.durum.clone()
     }
+}
+
+/// Video sayfasındaki ilerleme çubuğu (tıklanabilir).
+fn cubuk_kutusu(d: &Durum, p: &Pencere) -> Kutu {
+    let o = d.o;
+    let (x, _, sutun, _) = sayfa_alani(d, p);
+    (x, (p.y + p.h).saturating_sub(36 * o), sutun * Tuval::yazi_genislik("m", o), 8 * o)
+}
+
+fn cubuk_ciz(t: &mut Tuval, x: usize, y: usize, g: usize, h: usize, konum: u64, sure: u64) {
+    t.dikdortgen(x, y, g, h, 0x2b3f36);
+    if sure > 0 {
+        t.dikdortgen(x, y, (g as u64 * konum.min(sure) / sure) as usize, h, YESIL);
+    }
+}
+
+/// Tam ekranda kare (siyah zeminde ortada), altta ilerleme çizgisi; duraklatılmışken durum yazısı.
+fn tam_ekran_ciz(d: &mut Durum) {
+    let o = d.o;
+    let (w, h) = (d.w, d.h);
+    let (sayfa, kare) = {
+        let b = TARAYICI.lock();
+        (b.sayfa_no(), b.video.as_ref().map(|v| (v.g, v.y)))
+    };
+    let temizle = d.son_video != Some((sayfa, kare));
+    d.son_video = Some((sayfa, kare));
+    ekran_islem(|e| {
+        e.cizim(|t, _| {
+            let b = TARAYICI.lock();
+            let Some(v) = b.video.as_ref() else { return };
+            if temizle {
+                t.dikdortgen(0, 0, w, h, 0);
+            }
+            let (vx, vy) = (w.saturating_sub(v.g) / 2, h.saturating_sub(v.y) / 2);
+            t.resim(vx, vy as isize, v.g, v.y, &v.rgb, 1, 0, h, w);
+            if b.video_duraklat {
+                let durum = durum_metni(&b);
+                t.dikdortgen(0, h.saturating_sub(30 * o), w, 24 * o, 0x14221d);
+                t.yazi(14 * o, h.saturating_sub(26 * o), &durum, BEYAZ, o);
+            }
+            cubuk_ciz(t, 0, h.saturating_sub(6 * o), w, 6 * o, b.video_konum, b.video_sure);
+        })
+    });
+}
+
+/// Tam ekran video: `true` dönerse masaüstünün geri kalanı bu turda işlenmez.
+fn tam_ekran_isle(d: &mut Durum) -> bool {
+    let istenen = tarayici_odakta(d) && {
+        let b = TARAYICI.lock();
+        b.video_tam && b.video.is_some()
+    };
+    if !istenen {
+        if d.tam_ekran {
+            d.tam_ekran = false;
+            d.son_video = None;
+            let duraklatilmis = {
+                let mut b = TARAYICI.lock();
+                b.video_tam = false;
+                b.surum += 1;
+                b.video_duraklat
+            };
+            tum_ciz(d);
+            // duraklatılmışken kare yeni boyutta yeniden çözülür
+            if duraklatilmis {
+                tarayici::video_sar(0);
+            }
+        }
+        return false;
+    }
+    if !d.tam_ekran {
+        d.tam_ekran = true;
+        d.son_video = None;
+        d.son_tarayici = 0;
+        d.surukle = None;
+        let duraklatilmis = {
+            let mut b = TARAYICI.lock();
+            b.video_alani = (d.w, d.h);
+            b.surum += 1;
+            b.video_duraklat
+        };
+        if duraklatilmis {
+            tarayici::video_sar(0);
+        }
+        let tum = [(0, 0, d.w, d.h)];
+        ekran_islem(|e| e.ortu_ayarla(&tum));
+    }
+    tarayici::gorunur_ayarla(true);
+
+    while let Some(t) = kesme::tus_modal_oku() {
+        match t {
+            Tus::Esc | Tus::Harf('f' | 'F') => TARAYICI.lock().video_tam = false,
+            Tus::Harf(' ') => {
+                tarayici::video_dugme();
+            }
+            Tus::Harf('m' | 'M') => {
+                crate::ses::sustur_ac();
+                tarayici::video_yeniden_ciz();
+            }
+            Tus::Sol => tarayici::video_sar(-5_000),
+            Tus::Sag => tarayici::video_sar(5_000),
+            Tus::Basa => tarayici::video_sar(i64::MIN / 2),
+            Tus::Yukari => tarayici_kaydir(d, -1),
+            Tus::Asagi => tarayici_kaydir(d, 1),
+            _ => {}
+        }
+    }
+    let hiz = if d.w >= 1900 { 2 } else { 1 };
+    let mut hareket = false;
+    while let Some(ev) = fare::olay_oku() {
+        d.fx = (d.fx + ev.dx * hiz).clamp(0, d.w as i32 - 1);
+        d.fy = (d.fy + ev.dy * hiz).clamp(0, d.h as i32 - 1);
+        hareket |= ev.dx != 0 || ev.dy != 0;
+        if ev.tekerlek != 0 {
+            tarayici_kaydir(d, ev.tekerlek as isize * 3);
+        }
+        let sol = ev.dugme & 1 != 0;
+        if sol && !d.sol {
+            if d.fy as usize + 24 * d.o >= d.h {
+                tarayici::video_oran(d.fx as u64 * 1000 / d.w as u64);
+            } else {
+                tarayici::video_dugme();
+            }
+        }
+        d.sol = sol;
+    }
+    if hareket {
+        let (x, y) = (d.fx as usize, d.fy as usize);
+        ekran_islem(|e| e.fare_tasi(x, y));
+    }
+    let surum = TARAYICI.lock().surum;
+    if surum != d.son_tarayici {
+        d.son_tarayici = surum;
+        tam_ekran_ciz(d);
+    }
+    true
 }
 
 /// Video oynarken: yalnızca yeni kare ve durum satırı.
@@ -649,6 +789,8 @@ fn video_ciz(d: &Durum) {
             t.dikdortgen(x, dy, p.g.saturating_sub(28 * o), 16 * o, 0x14221d);
             let durum: String = durum_metni(&b).chars().take(p.g.saturating_sub(44 * o) / cw).collect();
             t.yazi(x, dy, &durum, GRI, o);
+            let (cx, cy, cg, ch) = cubuk_kutusu(d, p);
+            cubuk_ciz(t, cx, cy, cg, ch, b.video_konum, b.video_sure);
         })
     });
 }
@@ -702,13 +844,25 @@ fn tarayici_tus(d: &Durum, tus: Tus) {
         Tus::Sona => tarayici_kaydir(d, 1_000_000),
         Tus::Harf(_) | Tus::Geri | Tus::Esc | Tus::Sol | Tus::Sag => {
             // video sayfasında boşluk: durdur/sürdür (adres kutusuna yazılmaya başlanmadıysa)
-            if matches!(tus, Tus::Harf('m' | 'M')) && { let b = TARAYICI.lock(); b.video.is_some() && b.odak.is_none() && b.secili } {
-                crate::ses::sustur_ac();
-                tarayici::video_yeniden_ciz();
-                return;
-            }
-            if matches!(tus, Tus::Harf(' ')) && { let b = TARAYICI.lock(); b.odak.is_none() && b.secili } && tarayici::video_dugme() {
-                return;
+            if { let b = TARAYICI.lock(); b.video.is_some() && b.video_kisayol && b.odak.is_none() } {
+                match tus {
+                    Tus::Harf('m' | 'M') => {
+                        crate::ses::sustur_ac();
+                        tarayici::video_yeniden_ciz();
+                    }
+                    Tus::Harf('f' | 'F') => {
+                        TARAYICI.lock().video_tam = true;
+                    }
+                    Tus::Harf(' ') => {
+                        tarayici::video_dugme();
+                    }
+                    Tus::Sol => tarayici::video_sar(-5_000),
+                    Tus::Sag => tarayici::video_sar(5_000),
+                    _ => {}
+                }
+                if matches!(tus, Tus::Harf('m' | 'M' | 'f' | 'F' | ' ') | Tus::Sol | Tus::Sag) {
+                    return;
+                }
             }
             let kutuda = {
                 let mut g = TARAYICI.lock();
@@ -778,15 +932,23 @@ fn tarayici_tikla(d: &Durum) {
             let mut b = TARAYICI.lock();
             b.secili = true;
             b.odak = None;
+            b.video_kisayol = false;
         }
         tarayici_yenile(d, true, true);
     } else {
         let o = d.o;
         let (x, y, sutun, satir) = sayfa_alani(d, p);
+        let (cx, cy, cg, ch) = cubuk_kutusu(d, p);
+        if TARAYICI.lock().video.is_some() && icinde(d.fx, d.fy, cx, cy.saturating_sub(4 * o), cg, ch + 8 * o) {
+            TARAYICI.lock().video_kisayol = true;
+            tarayici::video_oran((d.fx as usize - cx) as u64 * 1000 / cg.max(1) as u64);
+            return;
+        }
         if !icinde(d.fx, d.fy, x, y, sutun * Tuval::yazi_genislik("m", o), satir * 20 * o) {
             return;
         }
         if tarayici::video_dugme() {
+            TARAYICI.lock().video_kisayol = true;
             return;
         }
         let sira = (d.fy as usize - y) / (20 * o);
@@ -1235,6 +1397,7 @@ pub fn baslat() -> bool {
         son_sistem: 0,
         son_tarayici: 0,
         son_video: None,
+        tam_ekran: false,
         baslik_h,
         pad,
         dugmeler: Vec::new(),
@@ -1278,6 +1441,9 @@ async fn gorev_dongusu() {
 fn isle() {
     let mut g = DURUM.lock();
     let Some(d) = g.as_mut() else { return };
+    if tam_ekran_isle(d) {
+        return;
+    }
 
     // ---- klavye: onay penceresi açıkken ya da odak kabukta değilken tuşlar buraya gelir
     while MODAL.load(Ordering::SeqCst) {

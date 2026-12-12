@@ -192,3 +192,10 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - QEMU'da gerçek Tor üzerinden 320x176 sesli MP4 (788 KB) inerken açılıp 250/250 kare 10,06 sn'de oynadı.
 - QEMU'da sesli 1080p/25 (4 Mbit/sn) 150 karenin 144'ünü çizerek gerçek hızda oynadı (6 kare atlandı); ses kaydında boşluk yok.
 - Gerçek donanımda HENÜZ sınanmadı.
+
+## Güncelleme 20: sarma, ilerleme çubuğu, tam ekran
+
+- ←/→ ile 5 sn sarma, tıklanabilir ilerleme çubuğu, F ile tam ekran. Sarma, hedeften önceki IDR karesinden çözmeye başlar; inmemiş yere atlamaz.
+- Video sayfasında M/boşluk artık adres kutusuna tıklandıktan sonra yazıya gider (önceden "m" ile başlayan adres yazılamıyordu).
+- QEMU'da 30 sn'lik yükselen tonlu videoda sınandı: görüntü damgası ve ses aynı ana atladı; duraklatılmışken sarma, sondan geri sarma, tam ekranda tıklama çalıştı.
+- Parça parça inen videoda sarma ve gerçek donanım HENÜZ sınanmadı.
