@@ -1,9 +1,10 @@
 //! Masaüstü: açılış ekranı, üst panel (logo, Tor/ağ/saat), alt dock (düğmeler) ve pencere yöneticisi (Kabuk, Sistem,
-//! Yardım, Hakkında pencereleri; üst üste açılır, başlıktan sürüklenir, X ile kapanır, tıklanan öne gelir). Her şey çerçeve
+//! Yardım, Hakkında pencereleri; üst üste açılır, başlıktan sürüklenir, X ile kapanır, tıklanan öne gelir; kırmızı düğme kapatır, sarı düğme küçültür). Her şey çerçeve
 //! tamponuna kendi çizim katmanımızla (`grafik.rs`) çizilir; GPU ya da pencere kitaplığı yoktur. Kabuk penceresi doğrudan
 //! ekrana yazar ve üstündeki pencerelerin piksellerini atlar (`Ekran::ortu_ayarla`); ek arka tampon yoktur.
 //! Düğmeler, kabuğa tuş yazarak çalışır (aynı komutlar, aynı güvenlik yolu).
-//! Sınır: yeniden boyutlandırma ve küçültme yoktur; gerçek donanımda denenmedi.
+//! Görünüm macOS'tan esinlidir (yuvarlak pencere, trafik ışığı düğmeleri, yüzen dock); ikonlar bize aittir ve kodla çizilir.
+//! Sınır: yeniden boyutlandırma yoktur; gerçek donanımda denenmedi.
 use crate::ekran::{self, Ekran};
 use crate::grafik::*;
 use crate::klavye::Tus;
@@ -96,7 +97,8 @@ struct Durum {
     baslik_h: usize,
     pad: usize,
     dugmeler: Vec<Dugme>,
-    logo: (usize, usize, usize),
+    /// Küçültülen (sarı düğme) pencereler: dock'tan geri açılır.
+    kucuk: Vec<Pencere>,
     ust: Ust,
     ust_satirlar: Vec<(String, u32)>,
     ust_dugmeler: Vec<UstDugme>,
@@ -185,10 +187,8 @@ pub fn metin_kipine_don(gunluk: Option<String>) {
 
 fn dock_hesapla(d: &mut Durum) {
     let o = d.o;
-    let bh = 32 * o;
-    let by = d.h - d.dock_h + (d.dock_h - bh) / 2;
-    let bosluk = 8 * o;
-    let tanimlar: [(&'static str, Eylem); 10] = [
+    let tanimlar: [(&'static str, Eylem); 11] = [
+        ("Hakkında", Eylem::Pencere(PTur::Hakkinda)),
         ("Kabuk", Eylem::Pencere(PTur::Kabuk)),
         ("Bağlan", Eylem::Komut("baglan")),
         ("IP'm", Eylem::Komut("ip")),
@@ -200,29 +200,20 @@ fn dock_hesapla(d: &mut Durum) {
         ("Yeniden", Eylem::Yeniden),
         ("Kapat", Eylem::Kapat),
     ];
-    let logo_g = 40 * o;
-    // dar ekranda düğme iç boşluğunu küçült (dock taşmasın)
-    let mut pad_x = 14 * o;
-    let mut toplam;
-    loop {
-        toplam = logo_g + bosluk;
-        for (et, _) in tanimlar.iter() {
-            toplam += Tuval::yazi_genislik(et, o) + 2 * pad_x + bosluk;
-        }
-        toplam -= bosluk;
-        if toplam + 16 * o <= d.w || pad_x <= 3 * o {
-            break;
-        }
-        pad_x -= o;
+    let genislik = |et: &str, en_az: usize| (Tuval::yazi_genislik(et, o) + 8 * o).max(en_az);
+    // dar ekranda öğe genişliğini küçült (dock taşmasın)
+    let mut en_az = 58 * o;
+    while en_az > 42 * o && tanimlar.iter().map(|(et, _)| genislik(et, en_az)).sum::<usize>() + 32 * o > d.w {
+        en_az -= 2 * o;
     }
+    let toplam: usize = tanimlar.iter().map(|(et, _)| genislik(et, en_az)).sum();
     let mut x = d.w.saturating_sub(toplam) / 2;
-    d.logo = (x, by + (bh - 32 * o) / 2, 32 * o);
-    x += logo_g + bosluk;
+    let y = d.h - d.dock_h + 4 * o;
     d.dugmeler.clear();
     for (et, ey) in tanimlar {
-        let g = Tuval::yazi_genislik(et, o) + 2 * pad_x;
-        d.dugmeler.push(Dugme { x, y: by, g, h: bh, etiket: et, eylem: ey });
-        x += g + bosluk;
+        let g = genislik(et, en_az);
+        d.dugmeler.push(Dugme { x, y, g, h: 72 * o, etiket: et, eylem: ey });
+        x += g;
     }
 }
 
@@ -241,13 +232,22 @@ fn panel_durumu() -> (bool, bool, bool) {
 
 fn panel_ciz(t: &mut Tuval, d: &Durum) {
     let o = d.o;
-    t.degrade(0, 0, d.w, d.panel_h, PANEL_UST, PANEL);
-    t.dikdortgen(0, d.panel_h - o, d.w, o, YESIL_KOYU);
-    let ly = (d.panel_h - 24 * o) / 2;
-    t.rgba(10 * o, ly, LOGO_24, 24, 24, 24 * o, 24 * o);
-    let ty = (d.panel_h - 16 * o) / 2;
-    let gx = t.yazi(10 * o + 24 * o + 8 * o, ty, "KonseyOS", YESIL, o);
-    t.yazi(10 * o + 24 * o + 8 * o + gx + 10 * o, ty, "anonimlik odaklı", GRI, o);
+    // menü çubuğu: duvar kâğıdının üstünde yarı saydam
+    t.duvar_kagidi(0, 0, d.w, d.panel_h);
+    for y in 0..d.panel_h {
+        for x in 0..d.w {
+            let alttaki = t.oku(x, y);
+            t.nokta(x, y, karistir(alttaki, 0x1b2b26, 200));
+        }
+    }
+    let ly = (d.panel_h - 16 * o) / 2;
+    t.rgba(12 * o, ly, LOGO_24, 24, 24, 16 * o, 16 * o);
+    let ty = ly;
+    let mut sx = 38 * o;
+    sx += t.yazi(sx, ty, "KonseyOS", BEYAZ, o) + 18 * o;
+    if let Some(p) = d.pencereler.last() {
+        t.yazi(sx, ty, baslik(p.tur), GRI, o);
+    }
 
     let (tor, baglaniyor, ag) = panel_durumu();
     let (saat, guvenli) = saat_metni();
@@ -265,48 +265,128 @@ fn panel_ciz(t: &mut Tuval, d: &Durum) {
     };
     let saat_renk = if guvenli { BEYAZ } else { GRI };
     let bosluk = 22 * o;
-    let nokta = 10 * o;
+    let nokta = 8 * o;
     let toplam = Tuval::yazi_genislik(&saat, o)
         + bosluk
         + Tuval::yazi_genislik(&ag_metin, o)
         + bosluk
         + nokta
-        + 6 * o
+        + 7 * o
         + Tuval::yazi_genislik(tor_metin, o);
-    let mut x = d.w.saturating_sub(toplam + 12 * o);
-    t.yuvarlak_dikdortgen(x, ty + 3 * o, nokta, nokta, 5 * o, tor_renk);
-    x += nokta + 6 * o;
+    let mut x = d.w.saturating_sub(toplam + 14 * o);
+    t.daire(x + nokta / 2, d.panel_h / 2, nokta / 2, tor_renk);
+    x += nokta + 7 * o;
     x += t.yazi(x, ty, tor_metin, tor_renk, o) + bosluk;
     let agr = if ag { BEYAZ } else { GRI };
     x += t.yazi(x, ty, &ag_metin, agr, o) + bosluk;
     t.yazi(x, ty, &saat, saat_renk, o);
 }
 
+/// Dock ikonu (40x40 birim): renkli yuvarlak kare üzerine kodla çizilmiş simge. `x, y` sol üst köşe.
+fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
+    let (ust, alt) = match eylem {
+        Eylem::Pencere(PTur::Hakkinda) => (0x17352a, 0x08150f),
+        Eylem::Pencere(PTur::Kabuk) => (0x2a3430, 0x070b09),
+        Eylem::Pencere(PTur::Sistem) => (0x9aa6a2, 0x58645f),
+        Eylem::Pencere(PTur::Yardim) => (0xffd25e, 0xd99a1e),
+        Eylem::Komut("baglan") => (0x3fe0a3, 0x108a5e),
+        Eylem::Komut("ip") => (0x4cc3e8, 0x1a6fa8),
+        Eylem::Onek("ara ") => (0x8fa0ff, 0x4652c4),
+        Eylem::Onek(_) => (0xf4f8f6, 0xc3d1cb),
+        Eylem::Komut(_) => (0x46c7b8, 0x14776d),
+        Eylem::Yeniden => (0xffab52, 0xd4661a),
+        Eylem::Kapat => (0xff6f61, 0xc22f25),
+    };
+    let zemin = karistir(ust, alt, 128);
+    let beyaz = 0xffffff;
+    t.yuvarlak(x, y, 40 * o, 40 * o, 10 * o, ust, alt, 255);
+    let (mx, my) = (x + 20 * o, y + 20 * o);
+    let halka = |t: &mut Tuval, mx: usize, my: usize, r: usize, kalinlik: usize, renk: u32, ic: u32| {
+        t.daire(mx, my, r, renk);
+        t.daire(mx, my, r - kalinlik, ic);
+    };
+    match eylem {
+        Eylem::Pencere(PTur::Hakkinda) => t.rgba(x + 4 * o, y + 4 * o, LOGO_64, 64, 64, 32 * o, 32 * o),
+        Eylem::Pencere(PTur::Kabuk) => {
+            t.yazi(x + 8 * o, y + 7 * o, ">_", YESIL, o);
+            t.dikdortgen(x + 8 * o, y + 29 * o, 24 * o, o, 0x2f4a3f);
+        }
+        Eylem::Pencere(PTur::Sistem) => {
+            for (i, kx) in [(0usize, 26usize), (1, 14), (2, 22)] {
+                let ly = y + (11 + 9 * i) * o;
+                t.dikdortgen(x + 8 * o, ly - o, 24 * o, 2 * o, beyaz);
+                t.daire(x + kx * o, ly, 4 * o, beyaz);
+                t.daire(x + kx * o, ly, 2 * o, zemin);
+            }
+        }
+        Eylem::Pencere(PTur::Yardim) => {
+            t.yazi(mx - Tuval::yazi_genislik("?", 2 * o) / 2, my - 16 * o, "?", beyaz, 2 * o);
+        }
+        Eylem::Komut("baglan") => {
+            halka(t, mx, my, 14 * o, 2 * o, beyaz, zemin);
+            halka(t, mx, my, 9 * o, 2 * o, beyaz, zemin);
+            t.daire(mx, my, 3 * o, beyaz);
+        }
+        Eylem::Komut("ip") => {
+            halka(t, mx, my, 13 * o, 2 * o, beyaz, zemin);
+            t.yuvarlak(mx - 6 * o, my - 13 * o, 12 * o, 26 * o, 6 * o, beyaz, beyaz, 255);
+            t.yuvarlak(mx - 4 * o, my - 11 * o, 8 * o, 22 * o, 4 * o, zemin, zemin, 255);
+            t.dikdortgen(mx - 12 * o, my - o, 24 * o, 2 * o, beyaz);
+        }
+        Eylem::Onek("ara ") => {
+            halka(t, mx - 3 * o, my - 3 * o, 10 * o, 3 * o, beyaz, zemin);
+            for i in 0..9 * o {
+                t.dikdortgen(mx + 3 * o + i, my + 3 * o + i, 3 * o, 3 * o, beyaz);
+            }
+        }
+        Eylem::Onek(_) => {
+            t.yuvarlak(x + 9 * o, y + 6 * o, 22 * o, 28 * o, 3 * o, 0xffffff, 0xf0f5f3, 255);
+            for (i, g) in [14usize, 14, 10, 14, 8].iter().enumerate() {
+                t.dikdortgen(x + 13 * o, y + (11 + 4 * i) * o, g * o, 2 * o, YESIL_KOYU);
+            }
+        }
+        Eylem::Komut(_) => {
+            // çöp kutusu
+            t.dikdortgen(x + 16 * o, y + 7 * o, 8 * o, 3 * o, beyaz);
+            t.dikdortgen(x + 9 * o, y + 10 * o, 22 * o, 3 * o, beyaz);
+            t.yuvarlak(x + 11 * o, y + 15 * o, 18 * o, 18 * o, 3 * o, beyaz, beyaz, 255);
+            for i in [15usize, 19, 23] {
+                t.dikdortgen(x + i * o, y + 18 * o, 2 * o, 12 * o, zemin);
+            }
+        }
+        Eylem::Yeniden => {
+            halka(t, mx, my, 12 * o, 3 * o, beyaz, zemin);
+            t.dikdortgen(mx + 3 * o, my - 13 * o, 11 * o, 10 * o, zemin);
+            for i in 0..8 * o {
+                t.dikdortgen(mx + 4 * o + i / 2, my - 7 * o + i, 8 * o - i, o, beyaz);
+            }
+        }
+        Eylem::Kapat => {
+            halka(t, mx, my + o, 12 * o, 3 * o, beyaz, zemin);
+            t.dikdortgen(mx - 5 * o, my - 12 * o, 10 * o, 9 * o, zemin);
+            t.dikdortgen(mx - o - o / 2, my - 13 * o, 3 * o, 13 * o, beyaz);
+        }
+    }
+}
+
 fn dock_ciz(t: &mut Tuval, d: &Durum) {
     let o = d.o;
-    let y0 = d.h - d.dock_h;
-    t.degrade(0, y0, d.w, d.dock_h, PANEL, 0x061510);
-    t.dikdortgen(0, y0, d.w, o, YESIL_KOYU);
-    let (lx, ly, ls) = d.logo;
-    let secili = d.hover == Some(usize::MAX);
-    if secili {
-        t.yuvarlak_dikdortgen(lx - 4 * o, ly - 4 * o, ls + 8 * o, ls + 8 * o, 6 * o, YESIL_KOYU);
-    }
-    t.rgba(lx, ly, LOGO_64, 64, 64, ls, ls);
+    let (Some(ilk), Some(son)) = (d.dugmeler.first(), d.dugmeler.last()) else { return };
+    let (x0, y0) = (ilk.x - 8 * o, ilk.y);
+    let g = son.x + son.g + 8 * o - x0;
+    // köşeler ve saydamlık için önce alttaki duvar kâğıdı
+    t.duvar_kagidi(0, d.h - d.dock_h, d.w, d.dock_h);
+    t.yuvarlak(x0, y0, g, 72 * o, 20 * o, 0x6f8f83, 0x4a665c, 70);
     for (i, b) in d.dugmeler.iter().enumerate() {
-        let uzerinde = d.hover == Some(i);
-        let dolgu = if uzerinde { YESIL_KOYU } else { PANEL_UST };
-        t.yuvarlak_dikdortgen(b.x, b.y, b.g, b.h, 6 * o, if uzerinde { YESIL } else { YESIL_KOYU });
-        t.yuvarlak_dikdortgen(b.x + o, b.y + o, b.g - 2 * o, b.h - 2 * o, 6 * o, dolgu);
-        let renk = match b.eylem {
-            Eylem::Kapat | Eylem::Yeniden => if uzerinde { BEYAZ } else { KIRMIZI },
-            _ => BEYAZ,
-        };
-        t.yazi_orta(b.x, b.g, b.y + (b.h - 16 * o) / 2, b.etiket, renk, o);
-        // açık pencerenin düğmesinin altında çizgi
+        if d.hover == Some(i) {
+            t.yuvarlak(b.x + o, b.y + 2 * o, b.g - 2 * o, 68 * o, 12 * o, 0xffffff, 0xffffff, 40);
+        }
+        ikon_ciz(t, o, b.x + (b.g - 40 * o) / 2, b.y + 6 * o, b.eylem);
+        t.yazi_orta(b.x, b.g, b.y + 49 * o, b.etiket, BEYAZ, o);
+        // açık ya da küçültülmüş pencerenin altında nokta
         if let Eylem::Pencere(tur) = b.eylem {
-            if d.pencereler.iter().any(|p| p.tur == tur) {
-                t.dikdortgen(b.x + 8 * o, b.y + b.h + 3 * o, b.g.saturating_sub(16 * o), 2 * o, YESIL);
+            if d.pencereler.iter().chain(d.kucuk.iter()).any(|p| p.tur == tur) {
+                t.daire(b.x + b.g / 2, b.y + 68 * o, 2 * o, YESIL);
             }
         }
     }
@@ -321,27 +401,31 @@ fn baslik(tur: PTur) -> &'static str {
     }
 }
 
-/// Başlıktaki kapatma (X) düğmesinin dikdörtgeni.
-fn carpi_kutu(d: &Durum, p: &Pencere) -> (usize, usize, usize, usize) {
-    let s = d.baslik_h - 8 * d.o;
-    (p.x + p.g - s - 6 * d.o, p.y + 4 * d.o, s, s)
+/// Başlıktaki i. trafik ışığının (0 kırmızı: kapat, 1 sarı: küçült, 2: kullanılmıyor) tıklama kutusu.
+fn isik_kutu(d: &Durum, p: &Pencere, i: usize) -> (usize, usize, usize, usize) {
+    let o = d.o;
+    (p.x + 8 * o + i * 20 * o, p.y + d.baslik_h / 2 - 9 * o, 18 * o, 18 * o)
 }
 
 fn pencere_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, odakta: bool) {
     let o = d.o;
-    // gölge (yalnızca pencerenin dışında kalan şeritler çizilir: gövde zaten üstünü örter)
-    t.dikdortgen(p.x + 6 * o, p.y + 6 * o, p.g, p.h, 0x020806);
-    let govde = if p.tur == PTur::Kabuk { 0x000000 } else { PANEL };
-    t.dikdortgen(p.x, p.y, p.g, p.h, govde);
-    t.cerceve(p.x, p.y, p.g, p.h, o.max(1), if odakta { YESIL } else { YESIL_KOYU });
-    let (ust, alt) = if odakta { (0x1a7355, 0x0f3d2e) } else { (0x12332a, 0x0c221b) };
-    t.degrade(p.x + o, p.y + o, p.g - 2 * o, d.baslik_h - o, ust, alt);
+    let r = 10 * o;
+    // gölge opaktır: yığın yeniden çizildikçe koyulaşıp birikmesin
+    t.yuvarlak(p.x + 3 * o, p.y + 5 * o, p.g, p.h, r + 2 * o, 0x030a07, 0x030a07, 255);
+    let govde = if p.tur == PTur::Kabuk { 0x000000 } else { 0x14221d };
+    let kenar = if odakta { 0x5d7d71 } else { 0x2c3f38 };
+    t.yuvarlak(p.x, p.y, p.g, p.h, r, kenar, kenar, 255);
+    t.yuvarlak(p.x + o, p.y + o, p.g - 2 * o, p.h - 2 * o, r - o, govde, govde, 255);
+    let (ust, alt) = if odakta { (0x3a4d46, 0x2a3a34) } else { (0x26332f, 0x212d29) };
+    t.yuvarlak(p.x + o, p.y + o, p.g - 2 * o, d.baslik_h + r, r - o, ust, alt, 255);
+    t.dikdortgen(p.x + o, p.y + d.baslik_h, p.g - 2 * o, r + o, govde);
+    t.dikdortgen(p.x + o, p.y + d.baslik_h - o, p.g - 2 * o, o, 0x0a1310);
+    for (i, renk) in [0xff5f57u32, 0xfebc2e, 0x55645e].into_iter().enumerate() {
+        let (x, y, s, _) = isik_kutu(d, p, i);
+        t.daire(x + s / 2, y + s / 2, 6 * o, if odakta { renk } else { 0x55645e });
+    }
     let ty = p.y + (d.baslik_h - 16 * o) / 2;
-    t.rgba(p.x + 8 * o, ty, LOGO_24, 24, 24, 16 * o, 16 * o);
-    t.yazi(p.x + 30 * o, ty, baslik(p.tur), if odakta { BEYAZ } else { GRI }, o);
-    let (cx, cy, cg, ch) = carpi_kutu(d, p);
-    t.yuvarlak_dikdortgen(cx, cy, cg, ch, 4 * o, if odakta { KIRMIZI } else { 0x3a4a44 });
-    t.yazi_orta(cx, cg, cy + ch.saturating_sub(16 * o) / 2, "x", BEYAZ, o);
+    t.yazi_orta(p.x, p.g, ty, baslik(p.tur), if odakta { BEYAZ } else { GRI }, o);
 
     if p.tur == PTur::Kabuk {
         return;
@@ -352,16 +436,16 @@ fn pencere_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, odakta: bool) {
         t.rgba(p.x + (p.g - s) / 2, y, LOGO_256, 256, 256, s, s);
         y += s + 12 * o;
     }
-    let sigan = p.g.saturating_sub(24 * o) / Tuval::yazi_genislik("m", o).max(1);
-    for (s, r) in &p.satirlar {
+    let sigan = p.g.saturating_sub(28 * o) / Tuval::yazi_genislik("m", o).max(1);
+    for (s, renk) in &p.satirlar {
         if y + 18 * o > p.y + p.h {
             break;
         }
         if s.chars().count() > sigan {
             let kisa: String = s.chars().take(sigan).collect();
-            t.yazi(p.x + 12 * o, y, &kisa, *r, o);
+            t.yazi(p.x + 14 * o, y, &kisa, *renk, o);
         } else {
-            t.yazi(p.x + 12 * o, y, s, *r, o);
+            t.yazi(p.x + 14 * o, y, s, *renk, o);
         }
         y += 20 * o;
     }
@@ -373,10 +457,9 @@ fn ust_ciz(t: &mut Tuval, d: &Durum) {
     }
     let o = d.o;
     let (bx, by, bg, bh) = ust_kutu(d);
-    t.dikdortgen(bx + 8 * o, by + 8 * o, bg, bh, 0x010403);
-    t.dikdortgen(bx, by, bg, bh, PANEL);
-    t.cerceve(bx, by, bg, bh, 2 * o, YESIL);
-    t.degrade(bx + 2 * o, by + 2 * o, bg - 4 * o, 30 * o, 0x145a43, 0x0c2e23);
+    t.yuvarlak(bx + 4 * o, by + 6 * o, bg, bh, 16 * o, 0x010403, 0x010403, 255);
+    t.yuvarlak(bx, by, bg, bh, 14 * o, 0x5d7d71, 0x5d7d71, 255);
+    t.yuvarlak(bx + o, by + o, bg - 2 * o, bh - 2 * o, 13 * o, 0x24342e, 0x182620, 255);
     let baslik = if d.ust == Ust::KapatOnay { "Kapat" } else { "Yeniden başlat" };
     t.yazi(bx + 14 * o, by + 7 * o, baslik, BEYAZ, o);
     let mut y = by + 44 * o;
@@ -385,9 +468,9 @@ fn ust_ciz(t: &mut Tuval, d: &Durum) {
         y += 22 * o;
     }
     for b in &d.ust_dugmeler {
-        t.yuvarlak_dikdortgen(b.x, b.y, b.g, b.h, 6 * o, YESIL);
-        t.yuvarlak_dikdortgen(b.x + o, b.y + o, b.g - 2 * o, b.h - 2 * o, 6 * o, PANEL_UST);
-        let renk = if b.eylem == UstEylem::Evet { KIRMIZI } else { BEYAZ };
+        let (ust, alt) = if b.eylem == UstEylem::Evet { (0xe5604f, 0xb83a2c) } else { (0x4a5f57, 0x35463f) };
+        t.yuvarlak(b.x, b.y, b.g, b.h, 9 * o, ust, alt, 255);
+        let renk = 0xffffff;
         t.yazi_orta(b.x, b.g, b.y + (b.h - 16 * o) / 2, b.etiket, renk, o);
     }
 }
@@ -428,11 +511,12 @@ fn ortuler(d: &Durum) -> Vec<(usize, usize, usize, usize)> {
     let Some(k) = d.pencereler.iter().position(|p| p.tur == PTur::Kabuk) else {
         return alloc::vec![(0, 0, d.w, d.h)];
     };
-    let golge = 6 * d.o;
+    let r = 10 * d.o;
     let mut v = Vec::new();
     for p in &d.pencereler[k + 1..] {
-        v.push((p.x, p.y, p.g, p.h));
-        v.push((p.x + golge, p.y + golge, p.g, p.h));
+        // yuvarlak köşelerin dışında kalan pikselleri kabuk boyamaya devam eder
+        v.push((p.x + r, p.y, p.g - 2 * r, p.h));
+        v.push((p.x, p.y + r, p.g, p.h - 2 * r));
     }
     if d.ust != Ust::Yok {
         let (bx, by, bg, bh) = ust_kutu(d);
@@ -471,7 +555,10 @@ fn yenile(d: &Durum, acilan: Option<(usize, usize, usize, usize)>) {
             e.cizim(|t, _| t.duvar_kagidi(x, y, g + golge, h + golge));
         }
         yigin_ciz(d, e);
-        e.cizim(|t, _| dock_ciz(t, d));
+        e.cizim(|t, _| {
+            panel_ciz(t, d);
+            dock_ciz(t, d);
+        });
     });
 }
 
@@ -528,6 +615,12 @@ fn pencere_ac(d: &mut Durum, tur: PTur) {
         one_getir(d, i);
         return;
     }
+    if let Some(i) = d.kucuk.iter().position(|p| p.tur == tur) {
+        let p = d.kucuk.remove(i);
+        d.pencereler.push(p);
+        yenile(d, None);
+        return;
+    }
     let p = if tur == PTur::Kabuk {
         let (x, y, g, h) = d.kabuk_yeri;
         Pencere { tur, x, y, g, h, satirlar: Vec::new() }
@@ -547,12 +640,21 @@ fn one_getir(d: &mut Durum, i: usize) {
 }
 
 fn pencere_kapat(d: &mut Durum, i: usize) {
+    pencere_kaldir(d, i, false);
+}
+
+/// Pencereyi yığından çıkarır; `kucult` ise içeriği ve yeri saklanır.
+fn pencere_kaldir(d: &mut Durum, i: usize, kucult: bool) {
     let p = d.pencereler.remove(i);
     d.surukle = None;
+    let alan = (p.x, p.y, p.g, p.h);
     if p.tur == PTur::Kabuk {
-        d.kabuk_yeri = (p.x, p.y, p.g, p.h);
+        d.kabuk_yeri = alan;
     }
-    yenile(d, Some((p.x, p.y, p.g, p.h)));
+    if kucult {
+        d.kucuk.push(p);
+    }
+    yenile(d, Some(alan));
 }
 
 // ------------------------------------------------------------------------------------------------ içerik
@@ -702,10 +804,6 @@ fn hover_bul(d: &Durum) -> Option<usize> {
             return Some(i);
         }
     }
-    let (lx, ly, ls) = d.logo;
-    if icinde(x, y, lx, ly, ls, ls) {
-        return Some(usize::MAX);
-    }
     None
 }
 
@@ -723,8 +821,8 @@ pub fn baslat() -> bool {
     if w < 640 || h < 400 {
         return false;
     }
-    let panel_h = 32 * o;
-    let dock_h = 56 * o;
+    let panel_h = 26 * o;
+    let dock_h = 82 * o;
     let kenar = 12 * o;
     let baslik_h = 28 * o;
     let pad = 8 * o;
@@ -753,7 +851,7 @@ pub fn baslat() -> bool {
         baslik_h,
         pad,
         dugmeler: Vec::new(),
-        logo: (0, 0, 0),
+        kucuk: Vec::new(),
         ust: Ust::Yok,
         ust_satirlar: Vec::new(),
         ust_dugmeler: Vec::new(),
@@ -854,17 +952,16 @@ fn isle() {
                 _ => {}
             }
         } else if let Some(h) = hover_bul(d) {
-            if h == usize::MAX {
-                eylem_calistir(d, Eylem::Pencere(PTur::Hakkinda));
-            } else {
-                let e = d.dugmeler[h].eylem;
-                eylem_calistir(d, e);
-            }
+            let e = d.dugmeler[h].eylem;
+            eylem_calistir(d, e);
         } else if let Some(i) = d.pencereler.iter().rposition(|p| icinde(d.fx, d.fy, p.x, p.y, p.g, p.h)) {
             let p = &d.pencereler[i];
-            let (cx, cy, cg, ch) = carpi_kutu(d, p);
-            if icinde(d.fx, d.fy, cx, cy, cg, ch) {
-                pencere_kapat(d, i);
+            let isik = (0..2).find(|&n| {
+                let (x, y, g, h) = isik_kutu(d, p, n);
+                icinde(d.fx, d.fy, x, y, g, h)
+            });
+            if let Some(n) = isik {
+                pencere_kaldir(d, i, n == 1);
             } else {
                 let tutma = icinde(d.fx, d.fy, p.x, p.y, p.g, d.baslik_h).then(|| (d.fx - p.x as i32, d.fy - p.y as i32));
                 one_getir(d, i);

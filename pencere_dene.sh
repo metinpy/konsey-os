@@ -15,9 +15,9 @@ setsid ./calistir.sh > /tmp/pen_calistir.log 2>&1 &
 for i in $(seq 1 300); do [ -S kmon.sock ] && break; bekle 1; done
 for i in $(seq 1 120); do grep -aq "Başlamak için" seri.log 2>/dev/null && break; bekle 1; done
 bekle 2
-git 675 693; tikla                         # Sistem
-git 753 693; tikla                         # Yardım
-git 267 692; tikla; $VM shot pen_1_uc_pencere.png   # Hakkında (logo)
-git 640 693; tikla
+
+
+
+
 source ./pencere_adimlar.sh
 $VM quit

@@ -57,3 +57,11 @@ Kapanmazsa güç düğmesine basılı tut. USB belleği ancak kapandıktan sonra
 4. Hiçbir şey açılmadıysa: üretici logosundan sonra ne olduğu (siyah ekran mı, yeniden başlama mı, hata yazısı mı).
 
 Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğraflar sürücü düzeltmesi için gereken tek veridir.
+
+## Pencereler
+
+- Alttaki dock'tan **Kabuk, Sistem, Yardım, Hakkında** pencereleri açılır; diğer simgeler komutu Kabuk penceresine yazar.
+- Pencereyi başlığından sürükleyin, tıklayınca öne gelir.
+- Sol üstteki **kırmızı** düğme kapatır, **sarı** küçültür (dock simgesine tıklayınca geri gelir). Gri düğmenin işlevi yok.
+- Esc, odaktaki Sistem/Yardım/Hakkında penceresini kapatır. Klavye yalnızca Kabuk penceresi öndeyken kabuğa yazar.
+

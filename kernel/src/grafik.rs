@@ -130,6 +130,57 @@ impl<'a> Tuval<'a> {
         }
     }
 
+    /// Kenarları yumuşatılmış yuvarlak köşeli dolgu: dikey renk geçişi (`ust`→`alt`), saydamlık `alfa` (255 = opak).
+    /// Saydam dolgu ve köşe pikselleri çerçeve belleğini okur.
+    pub fn yuvarlak(&mut self, x: usize, y: usize, g: usize, h: usize, r: usize, ust: u32, alt: u32, alfa: u32) {
+        let r = r.min(g / 2).min(h / 2);
+        for i in 0..h {
+            let t = if h > 1 { (i * 255 / (h - 1)) as u32 } else { 0 };
+            let c = karistir(ust, alt, t);
+            let yy = y + i;
+            // köşe bandındaki satırda dairenin merkezine dikey uzaklık (8'de bir piksel birimiyle)
+            let dy = if i < r { Some(r - i) } else if i >= h - r { Some(i + 1 - (h - r)) } else { None };
+            let (orta_x, orta_g) = match dy {
+                Some(_) => (x + r, g - 2 * r),
+                None => (x, g),
+            };
+            if alfa >= 255 {
+                self.dikdortgen(orta_x, yy, orta_g, 1, c);
+            } else {
+                for xx in orta_x..orta_x + orta_g {
+                    let alttaki = self.oku(xx, yy);
+                    self.nokta(xx, yy, karistir(alttaki, c, alfa));
+                }
+            }
+            let Some(dy) = dy else { continue };
+            for j in 0..r {
+                // 4x4 örnekle köşe pikselinin daire içinde kalan oranı
+                let mut icte = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let px = (r - j) * 8 - (2 * sx + 1);
+                        let py = dy * 8 - (2 * sy + 1);
+                        if px * px + py * py <= r * r * 64 {
+                            icte += 1;
+                        }
+                    }
+                }
+                if icte == 0 {
+                    continue;
+                }
+                let a = alfa.min(255) * icte / 16;
+                for xx in [x + j, x + g - 1 - j] {
+                    let alttaki = self.oku(xx, yy);
+                    self.nokta(xx, yy, karistir(alttaki, c, a));
+                }
+            }
+        }
+    }
+
+    pub fn daire(&mut self, mx: usize, my: usize, r: usize, c: u32) {
+        self.yuvarlak(mx.saturating_sub(r), my.saturating_sub(r), 2 * r, 2 * r, r, c, c, 255);
+    }
+
     /// Yuvarlatılmış köşeli dikdörtgen (yarıçap r; küçük r için basit köşe kesme).
     pub fn yuvarlak_dikdortgen(&mut self, x: usize, y: usize, g: usize, h: usize, r: usize, c: u32) {
         if g < 2 * r || h < 2 * r || r == 0 {
