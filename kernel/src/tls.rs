@@ -87,6 +87,12 @@ pub fn son_sertifika() -> Option<Vec<u8>> {
     SON_SERTIFIKA.lock().clone()
 }
 
+/// Başka bir TLS gerçeklemesinin (tls_tor) sunucu uç sertifikasını T2'ye vermesi için.
+pub fn dis_sertifika_kaydet(c: Vec<u8>) {
+    *SON_SERTIFIKA.lock() = Some(c);
+    SURUM.store(13, Ordering::Relaxed);
+}
+
 pub fn son_surum() -> &'static str {
     match SURUM.load(Ordering::Relaxed) {
         13 => "TLS 1.3",

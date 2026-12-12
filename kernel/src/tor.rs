@@ -2,7 +2,11 @@
 //! (VERSIONS -> CERTS, AUTH_CHALLENGE, NETINFO -> kimlik doğrulama -> NETINFO).
 //! Yalnızca bağlantı sürümleri 4 ve 5 (4 baytlık devre kimliği) desteklenir.
 //! İstemci kimlik doğrulaması (AUTHENTICATE) yapılmaz: istemciler Tor'da kimlik sunmaz.
-use crate::tls::{self, TlsAkis};
+use crate::tls;
+use crate::tls_tor::OzelTls;
+
+/// Tor röle bağlantısının TLS katmanı: gerçek Tor ClientHello düzenini taklit eden özel TLS 1.3 istemcisi.
+pub type TorTls = OzelTls<crate::tcpip::Akis>;
 use crate::tor_sertifika::{self, Kimlik};
 use alloc::string::String;
 use alloc::vec;
@@ -77,7 +81,7 @@ pub fn hucre_kodla(h: &Hucre, devre_boyutu: usize) -> Result<Vec<u8>, Hata> {
 }
 
 pub struct Baglanti {
-    tls: TlsAkis,
+    tls: TorTls,
     tampon: Vec<u8>,
     pub surum: u16,
     pub kimlik: Kimlik,
@@ -87,7 +91,7 @@ pub struct Baglanti {
     pub certs_yuku: Vec<u8>,
 }
 
-async fn tam_oku(tls: &mut TlsAkis, tampon: &mut Vec<u8>, n: usize) -> Result<Vec<u8>, Hata> {
+async fn tam_oku(tls: &mut TorTls, tampon: &mut Vec<u8>, n: usize) -> Result<Vec<u8>, Hata> {
     while tampon.len() < n {
         let mut parca = [0u8; 2048];
         let k = tls.oku(&mut parca).await?;
@@ -99,7 +103,7 @@ async fn tam_oku(tls: &mut TlsAkis, tampon: &mut Vec<u8>, n: usize) -> Result<Ve
     Ok(tampon.drain(..n).collect())
 }
 
-async fn hucre_oku(tls: &mut TlsAkis, tampon: &mut Vec<u8>, devre_boyutu: usize) -> Result<Hucre, Hata> {
+async fn hucre_oku(tls: &mut TorTls, tampon: &mut Vec<u8>, devre_boyutu: usize) -> Result<Hucre, Hata> {
     let baslik = tam_oku(tls, tampon, devre_boyutu + 1).await?;
     let devre = if devre_boyutu == 2 {
         u16::from_be_bytes([baslik[0], baslik[1]]) as u32
@@ -124,7 +128,7 @@ async fn hucre_oku(tls: &mut TlsAkis, tampon: &mut Vec<u8>, devre_boyutu: usize)
 /// `role_ip`: bağlandığımız adres (NETINFO'da "karşı tarafın adresi" olarak bildirilir).
 /// `beklenen_rsa`: uzlaşıdan beklenen RSA kimlik parmak izi (verilirse uyuşmazlık REDDEDİLİR).
 pub async fn baglan(
-    mut tls: TlsAkis,
+    mut tls: TorTls,
     role_ip: [u8; 4],
     beklenen_rsa: Option<&[u8; 20]>,
 ) -> Result<Baglanti, Hata> {

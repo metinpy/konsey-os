@@ -25,7 +25,7 @@ sorumlu, proje sahibidir. Aylık (ve her ilgili duyuruda) elle çalıştırılma
 | `cargo audit` (174 paket) | bilinen güvenlik açığı **0**; 2 "bakımı bırakılmış" uyarısı |
 | `bincode 1.3.3` (bakımsız) | yalnızca imaj üretim aracında (`boot`, bootloader→mbrman); **çekirdeğe girmez** |
 | `paste 1.0.15` (bakımsız) | `rustls-rustcrypto` içinde derleme-zamanı makro; çekirdek ikilisine kod eklemez |
-| Denetlenmemiş / ön sürüm | `rustls-rustcrypto 0.1.0-pre.0` (RustCrypto TLS sağlayıcısı), `webpki-roots` (kök listesi) |
+| Denetlenmemiş / ön sürüm | `rustls-rustcrypto 0.1.0-pre.0` (RustCrypto TLS sağlayıcısı), `webpki-roots` (kök listesi), `ml-kem 0.3`, `p256`, `aes-gcm`, `chacha20poly1305` (özel TLS istemcisinin kripto bileşenleri; RustCrypto, denetlenmemiş) |
 | Derleyici | `nightly-2026-12-11` (rustc `e25a27c33`) sabit; yol kırpma açık; tekrarlanabilir derleme doğrulandı |
 | Çekirdek bağımlılığı | 137 paket (hedef x86_64-unknown-none) |
 

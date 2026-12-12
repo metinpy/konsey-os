@@ -14,7 +14,7 @@ use spin::Mutex;
 /// Bir röleye CREATE_FAST dizin devresiyle bağlanır ve tek bir GET yapar; HTTP gövdesini döndürür.
 pub async fn hizli_getir(ip: [u8; 4], port: u16, rsa: &[u8; 20], yol: &str, en_fazla: usize) -> Result<Vec<u8>, String> {
     let akis = tcpip::baglan(ip, port).await.map_err(|e| format!("TCP: {:?}", e))?;
-    let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
+    let t = crate::tls_tor::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
     let b = tor::baglan(t, ip, Some(rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;
     let mut d = Devre::olustur_hizli(b).await.map_err(|e| format!("CREATE_FAST: {:?}", e))?;
     let istek = format!("GET {} HTTP/1.0\r\nAccept-Encoding: identity\r\n\r\n", yol);
@@ -222,7 +222,7 @@ pub async fn yol_devresi(o: &Onyukleme, son_bayrak: u16, port: Option<u16>) -> R
     *SON_DENENEN.lock() = Some(giris_rsa); // giriş aşamasında zaman aşımı olursa suç girişe yüklenir
     let giris_sonuc: Result<Devre, String> = async {
         let akis = tcpip::baglan(roleler[0].ip, roleler[0].orport).await.map_err(|e| format!("TCP: {:?}", e))?;
-        let t = tls::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
+        let t = crate::tls_tor::baglan(akis).await.map_err(|e| format!("TLS: {:?}", e))?;
         let b = tor::baglan(t, roleler[0].ip, Some(&roleler[0].rsa)).await.map_err(|e| format!("Tor bağlantısı: {:?}", e))?;
         Devre::olustur(b, &roleler[0].rsa, &anahtarlar[0].0).await.map_err(|e| format!("1. atlama: {:?}", e))
     }

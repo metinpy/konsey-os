@@ -59,6 +59,7 @@ mod seri;
 mod tanilama;
 mod tcpip;
 mod tls;
+mod tls_tor;
 mod tor;
 mod tor_sertifika;
 mod tor_devre;

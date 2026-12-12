@@ -53,6 +53,7 @@ Yanıt vermeyen röleler için zaman aşımı ve yeniden deneme vardır (devre b
 | Ağ kartı | Intel e1000 ailesi sürücüsü (82540EM, 82574L, 82579LM, I217/I218); rastgele MAC | QEMU e1000/e1000e'de uçtan uca sınandı; gerçek donanımda DENENMEDİ (RTL8125, Wi-Fi, USB klavye: YOK) |
 | Güç | `kapat` (ACPI S5), `yenidenbaslat`; önce bilinen gizli verileri RAM'den siler | QEMU'da RAM dökümüyle ölçüldü; gerçek donanımda DENENMEDİ |
 | Web | `ara`, formlar (`form`/`gonder`, GET/POST), RAM'de çerezler, oturum boyunca sabit giriş rölesi | QEMU'da sınandı |
+| TLS parmak izi | Tor röle bağlantısı için özel TLS 1.3 istemcisi: gerçek Tor 0.4.9'un ClientHello'su birebir taklit (JA3 aynı, X25519MLKEM768 dahil) | ölçüldü (QEMU, gerçek ağ); yalnızca ilk uçuş karşılaştırıldı |
 | Derleme | Araç zinciri tarihe sabit, yol kırpma, tekrarlanabilir; `YAMA_TAKIBI.md`, `bagimlilik_kontrol.sh` | doğrulandı (aynı makine) |
 
 Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_DONANIM.md.
@@ -60,7 +61,7 @@ Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_
 ## Anonimlik özeti (ayrıntı: T7_RAPOR.md)
 
 QEMU'da ölçüldü: ağdan yalnızca Tor rölelerine TCP, DHCP ve ARP çıkıyor; DNS/ICMP/IPv6/NTP yok; doğrudan bağlantı denemeleri engelleniyor;
-MAC her açılışta rastgele. **Açık:** TLS parmak izi Tor istemcisine benzemiyor, giriş rölesi kalıcılığı yok, saat güvensiz (HTTPS için uzlaşıdan türeyen saat kullanılır), kullanıcıya dönük uygulama yok,
+MAC her açılışta rastgele. **Açık:** web (HTTPS) kipi TLS parmak izi Tor Browser'a benzemiyor, giriş rölesi açılışlar arası kalıcı değil, saat güvensiz (HTTPS için uzlaşıdan türeyen saat kullanılır), kullanıcıya dönük uygulama yok,
 kapanışta RAM silme yok, kripto kütüphaneleri denetlenmemiş, gerçek donanım denenmedi, ring-0 kod filtreyi atlayabilir.
 
 ## Bilinen sınırlar
