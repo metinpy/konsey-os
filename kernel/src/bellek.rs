@@ -135,3 +135,56 @@ pub fn yigin_baslat(
     unsafe { AYIRICI.0.lock().init(YIGIN_BASI as *mut u8, YIGIN_BOYUTU) };
     Ok(())
 }
+
+/// Verilen sanal aralığı (çerçeve belleği) "yazma birleştirme" (write-combining) kipine alır. Donanım yazılımı bu
+/// belleği çoğunlukla önbelleksiz bırakır; o durumda her yazma veri yoluna tek tek gider ve ekran çizimi çok yavaşlar.
+///
+/// PAT'in 1 numaralı girdisi (yalnız PWT biti) yazma birleştirme yapılır. Çekirdekteki aygıt eşlemeleri PWT ile
+/// PCD'yi birlikte kullandığından (3 numara, önbelleksiz) etkilenmez. İşlemci PAT desteklemiyorsa `false`.
+///
+/// # Güvenlik
+/// Aralık yalnızca yazılan bir aygıt belleği (çerçeve tamponu) olmalı ve geçerli sayfa tablosunda eşli olmalıdır.
+pub unsafe fn yazma_birlestir(fiziksel_ofset: VirtAddr, bas: u64, boy: usize) -> bool {
+    const IA32_PAT: u32 = 0x277;
+    const YAZMA_BIRLESTIRME: u64 = 0x01;
+    if core::arch::x86_64::__cpuid(1).edx & (1 << 16) == 0 || boy == 0 {
+        return false;
+    }
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut pat = x86_64::registers::model_specific::Msr::new(IA32_PAT);
+        let mut deger = pat.read();
+        for giris in [1u64, 5] {
+            deger &= !(0xFF << (giris * 8));
+            deger |= YAZMA_BIRLESTIRME << (giris * 8);
+        }
+        core::arch::asm!("wbinvd", options(nostack));
+        pat.write(deger);
+
+        let (l4, _) = Cr3::read();
+        let mut adres = bas & !0xFFF;
+        let son = bas + boy as u64;
+        while adres < son {
+            let mut tablo: *mut PageTable = (fiziksel_ofset + l4.start_address().as_u64()).as_mut_ptr();
+            let mut adim = 4096u64;
+            for duzey in (1..=4u32).rev() {
+                let kayit = &mut (&mut *tablo)[((adres >> (12 + 9 * (duzey - 1))) & 511) as usize];
+                let bayraklar = kayit.flags();
+                if !bayraklar.contains(PageTableFlags::PRESENT) {
+                    break;
+                }
+                let buyuk = duzey > 1 && bayraklar.contains(PageTableFlags::HUGE_PAGE);
+                if duzey == 1 || buyuk {
+                    let yeni = (bayraklar | PageTableFlags::WRITE_THROUGH) - PageTableFlags::NO_CACHE;
+                    kayit.set_flags(yeni);
+                    adim = 1u64 << (12 + 9 * (duzey - 1));
+                    break;
+                }
+                tablo = (fiziksel_ofset + kayit.addr().as_u64()).as_mut_ptr();
+            }
+            x86_64::instructions::tlb::flush(VirtAddr::new(adres));
+            adres = (adres & !(adim - 1)) + adim;
+        }
+        core::arch::asm!("wbinvd", options(nostack));
+    });
+    true
+}

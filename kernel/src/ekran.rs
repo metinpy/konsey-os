@@ -180,6 +180,22 @@ impl Ekran {
         self.fb.len()
     }
 
+    /// Görünen çerçeve belleğinin sanal adresi ve boyu (yazma birleştirme ayarı için).
+    pub fn cerceve_araligi(&self) -> (u64, usize) {
+        (self.fb.as_ptr() as u64, self.fb.len())
+    }
+
+    /// Ekranın tamamını arka tampondan kopyalar ve geçen işlemci çevrimini döndürür (arka tampon yoksa 0).
+    pub fn tam_kopya_cevrimi(&mut self) -> u64 {
+        if self.arka.is_none() {
+            return 0;
+        }
+        self.kirli.ekle(0, 0, self.bilgi.width, self.bilgi.height);
+        let once = unsafe { core::arch::x86_64::_rdtsc() };
+        self.sun();
+        unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(once)
+    }
+
     /// Ekrana kopyalamayı ertele; `bitir` ile eşleşmelidir.
     pub fn basla(&mut self) {
         self.erteleme += 1;
@@ -216,6 +232,8 @@ impl Ekran {
                 self.fb[a..b].copy_from_slice(&arka[a..b]);
             }
         }
+        // yazma birleştirme tamponlarını boşalt: çerçeve hemen görünsün
+        unsafe { core::arch::asm!("sfence", options(nostack)) };
     }
 
     // ---------------------------------------------------------------- bilgi / ayarlar

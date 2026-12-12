@@ -149,3 +149,7 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 
 - Gerçek makinede ekran titremesi bildirildi. Neden: çizim doğrudan görünen belleğe, birkaç adımda yapılıyordu. Artık RAM'deki arka tampona çizilip yalnızca değişen alan kopyalanıyor. QEMU'da görüntü doğrulandı; titremenin gerçek makinede geçtiği HENÜZ doğrulanmadı.
 
+## Güncelleme 13: çerçeve belleğine yazma birleştirme
+
+- Çerçeve belleği PAT ile yazma birleştirme kipine alındı (yalnızca ekran eşlemesi). Açılışta tam kare kopyası önce ve sonra ölçülüp günlüğe yazılır. QEMU'da açılış sınaması geçti (1920x1080: 2345 -> 1558 bin çevrim); gerçek donanımdaki kazanç HENÜZ ölçülmedi.
+

@@ -329,7 +329,19 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
                         e.arka_ayarla(arka);
                     }
                 });
-                seri_yazdirln!("[bilgi] çift tampon açık ({} KiB)", boy / 1024);
+                yazdirln!("[bilgi] çift tampon açık ({} KiB)", boy / 1024);
+                // ekrana yazmayı hızlandır ve farkı ölç (gerçek donanımda görülebilsin)
+                let hiz = x86_64::instructions::interrupts::without_interrupts(|| {
+                    ekran::EKRAN.lock().as_mut().map(|e| {
+                        let once = e.tam_kopya_cevrimi();
+                        let (bas, uzunluk) = e.cerceve_araligi();
+                        let acildi = unsafe { bellek::yazma_birlestir(ofset, bas, uzunluk) };
+                        (acildi, once, e.tam_kopya_cevrimi())
+                    })
+                });
+                if let Some((true, once, sonra)) = hiz {
+                    yazdirln!("[bilgi] ekran yazma birleştirme açık: tam kare {} -> {} bin çevrim", once / 1000, sonra / 1000);
+                }
             }
             None => seri_yazdirln!("[uyarı] çift tampon için bellek yok; doğrudan çizilecek"),
         }
