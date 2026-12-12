@@ -225,7 +225,8 @@ fn panel_ciz(t: &mut Tuval, d: &Durum) {
     let (saat, guvenli) = saat_metni();
     let ag_metin = match crate::tcpip::adres() {
         Some(a) => format!("Ağ: {}", a.address()),
-        None => "Ağ: yok".to_string(),
+        None if !crate::tcpip::baglanti_var() => "Ağ: kablo yok".to_string(),
+        None => "Ağ: adres bekleniyor".to_string(),
     };
     let (tor_metin, tor_renk) = if tor {
         ("Tor: bağlı", YESIL)
@@ -402,6 +403,7 @@ fn sistem_satirlari() -> Vec<(String, u32)> {
     if let Some((g, y, _, _, bicim, olcek)) = ekran_islem(|e| e.ozet()) {
         v.push((format!("Ekran: {}x{} {}, yazı ölçeği {}x", g, y, bicim, olcek), GRI));
     }
+    v.push((format!("USB: {}", crate::usb::ozet()), GRI));
     let (nx, smep, smap) = crate::kullanici::korumalar();
     let ac = |b: bool| if b { "açık" } else { "KAPALI" };
     let koruma_renk = if nx && smep && smap { YESIL } else { SARI };
@@ -409,6 +411,8 @@ fn sistem_satirlari() -> Vec<(String, u32)> {
     v.push((
         if fare::var() {
             format!("Fare: PS/2 var{}", if fare::tekerlek_var() { " (tekerlek)" } else { "" })
+        } else if crate::usb::fare_var() {
+            "Fare: USB (xHCI)".to_string()
         } else {
             "Fare: yok (yalnızca klavye)".to_string()
         },
@@ -417,6 +421,9 @@ fn sistem_satirlari() -> Vec<(String, u32)> {
     match crate::tcpip::adres() {
         Some(a) => v.push((format!("IP adresi: {} (DHCP)", a), BEYAZ)),
         None => v.push(("IP adresi: yok".to_string(), SARI)),
+    }
+    for s in crate::tcpip::ag_tanilama().lines() {
+        v.push((s.to_string(), if s.contains("YOK") { SARI } else { GRI }));
     }
     if let Some(m) = crate::tcpip::mac() {
         v.push((format!("MAC (her açılışta rastgele): {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]), GRI));
@@ -433,7 +440,22 @@ fn sistem_satirlari() -> Vec<(String, u32)> {
     let (saat, guvenli) = saat_metni();
     v.push((format!("Saat: {} ({})", saat, if guvenli { "doğrulanmış" } else { "donanım saati, güvenilmez" }), GRI));
     v.push(("Araştırma sürümü: denetlenmedi, gerçek donanımda denenmedi.".to_string(), SARI));
-    v
+    // uzun satırları kelimelerden böl (pencere taşmasın)
+    let mut sonuc: Vec<(String, u32)> = Vec::new();
+    for (s, r) in v {
+        let mut satir = String::new();
+        for kelime in s.split(' ') {
+            if !satir.is_empty() && satir.chars().count() + 1 + kelime.chars().count() > 62 {
+                sonuc.push((core::mem::take(&mut satir), r));
+            }
+            if !satir.is_empty() {
+                satir.push(' ');
+            }
+            satir.push_str(kelime);
+        }
+        sonuc.push((satir, r));
+    }
+    sonuc
 }
 
 fn hakkinda_satirlari() -> Vec<(String, u32)> {
@@ -570,7 +592,7 @@ pub fn baslat() -> bool {
         e.cizim_kapat(false);
         e.pencere_ayarla(pen_x + pad, pen_y + baslik_h + pad, sutun, satir);
     });
-    let fare_var = fare::baslat();
+    let fare_var = fare::baslat() || crate::usb::fare_var();
     ekran_islem(|e| {
         if fare_var {
             e.fare_ac(w / 2, h / 2);

@@ -194,6 +194,19 @@ fn paket_ekle(b: u8) {
     }
 }
 
+/// Başka bir kaynaktan (USB fare) gelen olayı halkaya ekler.
+pub fn olay_ekle(olay: Olay) {
+    interrupts::without_interrupts(|| {
+        let mut h = HALKA.lock();
+        let sonraki = (h.son + 1) % 128;
+        if sonraki != h.bas {
+            let s = h.son;
+            h.veri[s] = olay;
+            h.son = sonraki;
+        }
+    });
+}
+
 pub fn olay_oku() -> Option<Olay> {
     interrupts::without_interrupts(|| {
         let mut h = HALKA.lock();

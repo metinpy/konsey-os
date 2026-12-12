@@ -420,7 +420,7 @@ fn acik_kayit(tur: u8, surum: [u8; 2], govde: &[u8]) -> Vec<u8> {
 
 // ---------------------------------------------------------------- el sıkışma ayrıştırma
 
-struct SunucuHello {
+pub(crate) struct SunucuHello {
     takim: u16,
     rastgele: [u8; 32],
     surum13: bool,
@@ -429,7 +429,7 @@ struct SunucuHello {
     cerez: Option<Vec<u8>>,
 }
 
-fn sunucu_hello_coz(govde: &[u8]) -> Result<SunucuHello, Hata> {
+pub(crate) fn sunucu_hello_coz(govde: &[u8]) -> Result<SunucuHello, Hata> {
     let o = |i: usize, n: usize| govde.get(i..i + n).ok_or(Hata::Yapilandirma("kısa ServerHello"));
     let mut p = 2;
     let rastgele: [u8; 32] = o(p, 32)?.try_into().unwrap();

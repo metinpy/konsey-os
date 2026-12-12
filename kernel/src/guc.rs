@@ -177,6 +177,7 @@ fn sifirla() {
 /// Bilinen gizli verileri siler. SONRASINDA yığın KULLANILAMAZ.
 fn gizli_verileri_sil() {
     x86_64::instructions::interrupts::disable();
+    crate::usb::durdur();
     crate::rng::gizli_sil();
     crate::kesme::tus_tamponunu_sil();
     {

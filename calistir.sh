@@ -15,6 +15,10 @@ cargo build -p kernel --release --target x86_64-unknown-none
 cargo run -q -p boot --release -- target/x86_64-unknown-none/release/kernel target/konsey-bios.img
 rm -f kmon.sock seri.log ag.pcap
 NIC=${NIC:-virtio}   # virtio (varsayılan) | e1000e | e1000: sürücü sınaması için taklit edilen ağ kartı
+USB_ARG=()
+if [ "${USB:-hayir}" = "evet" ]; then
+  USB_ARG=(-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0)
+fi
 case "$NIC" in
   e1000e) NIC_ARG=(-device e1000e,netdev=n0) ;;
   e1000) NIC_ARG=(-device e1000,netdev=n0) ;;
@@ -25,11 +29,12 @@ if [ "$VRNG" = "evet" ]; then
   RNG_ARG=(-object rng-random,id=rng0,filename=/dev/urandom -device virtio-rng-pci,rng=rng0,disable-modern=on)
 fi
 exec qemu-system-x86_64 \
-  -machine accel=kvm:tcg -cpu "$CPU" -m 256 \
+  -machine accel=kvm:tcg${MAKINE_EK:-} -cpu "$CPU" -m 256 \
   -drive format=raw,file=target/konsey-bios.img \
   -netdev user,id=n0 \
   "${NIC_ARG[@]}" \
   "${RNG_ARG[@]}" \
+  "${USB_ARG[@]}" \
   -object filter-dump,id=f0,netdev=n0,file=ag.pcap \
   -serial file:seri.log \
   -display none \

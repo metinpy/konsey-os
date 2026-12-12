@@ -14,6 +14,8 @@ use x86_64::structures::paging::{Mapper, Page, PageTableFlags, PhysFrame, Size4K
 use x86_64::{PhysAddr, VirtAddr};
 
 const MMIO_SANAL: u64 = 0x5555_0001_0000;
+const MDIC: u64 = 0x0020;
+const EXTCNF_CTRL: u64 = 0x0F00;
 const MMIO_SAYFA: u64 = 32; // 128 KiB
 const RX_ADET: usize = 32;
 const TX_ADET: usize = 16;
@@ -73,6 +75,7 @@ pub struct E1000 {
     pub mac: [u8; 6],
     pub donanim_mac: [u8; 6],
     pub baglanti: bool,
+    pub urun: u16,
 }
 
 // Güvenlik: tek işlemcili, işbirlikçi çekirdek; aygıta yalnızca ağ yığınının kilidi altında erişilir (bkz. ag.rs).
@@ -132,6 +135,7 @@ impl E1000 {
             mac: [0; 6],
             donanim_mac: [0; 6],
             baglanti: false,
+            urun: aygit.urun,
         };
 
         // sıfırla: kesmeler kapalı, alma/gönderme kapalı, sonra aygıt sıfırlaması
@@ -218,7 +222,126 @@ impl E1000 {
             }
             core::hint::spin_loop();
         }
+        if !ag.baglanti {
+            // bağlantı yok: PHY güç kapalı/anlaşma durmuş olabilir; PHY'yi uyandır, otomatik anlaşmayı yeniden başlat, tekrar bekle
+            ag.phy_uyandir();
+            let bitis = gorev::simdi_ms() + 5_000;
+            while gorev::simdi_ms() < bitis {
+                if ag.oku(STATUS) & STATUS_LU != 0 {
+                    ag.baglanti = true;
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
         Some(ag)
+    }
+
+    /// Canlı bağlantı durumu: (bağlantı var, hız Mb/s, tam çift yönlü).
+    pub fn canli_baglanti(&self) -> (bool, u32, bool) {
+        let s = self.oku(STATUS);
+        let hiz = match (s >> 6) & 3 {
+            0 => 10,
+            1 => 100,
+            _ => 1000,
+        };
+        (s & STATUS_LU != 0, hiz, s & 1 != 0)
+    }
+
+    /// PHY yazmacı okur (MDIC). ICH/PCH ailesinde yazılım bayrağı (EXTCNF_CTRL.SWFLAG) alınmış olmalıdır.
+    fn phy_oku(&self, reg: u32) -> Option<u16> {
+        self.yaz(MDIC, (reg << 16) | (1 << 21) | (2 << 26));
+        let bitis = gorev::simdi_ms() + 20;
+        while gorev::simdi_ms() < bitis {
+            let v = self.oku(MDIC);
+            if v & (1 << 28) != 0 {
+                return if v & (1 << 30) != 0 { None } else { Some(v as u16) };
+            }
+            core::hint::spin_loop();
+        }
+        None
+    }
+
+    fn phy_yaz(&self, reg: u32, deger: u16) -> bool {
+        self.yaz(MDIC, deger as u32 | (reg << 16) | (1 << 21) | (1 << 26));
+        let bitis = gorev::simdi_ms() + 20;
+        while gorev::simdi_ms() < bitis {
+            let v = self.oku(MDIC);
+            if v & (1 << 28) != 0 {
+                return v & (1 << 30) == 0;
+            }
+            core::hint::spin_loop();
+        }
+        false
+    }
+
+    fn phy_kilit_al(&self) -> bool {
+        let c = self.oku(EXTCNF_CTRL);
+        self.yaz(EXTCNF_CTRL, c | 0x20);
+        let bitis = gorev::simdi_ms() + 1000;
+        while gorev::simdi_ms() < bitis {
+            if self.oku(EXTCNF_CTRL) & 0x20 != 0 {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+        false
+    }
+
+    fn phy_kilit_birak(&self) {
+        let c = self.oku(EXTCNF_CTRL);
+        self.yaz(EXTCNF_CTRL, c & !0x20);
+    }
+
+    /// PHY güç kapatma bitini temizler ve otomatik anlaşmayı yeniden başlatır (bağlantı kurulamadığında bir kez denenir).
+    fn phy_uyandir(&self) {
+        if !self.phy_kilit_al() {
+            return;
+        }
+        if let Some(ctl) = self.phy_oku(0) {
+            let yeni = (ctl & !(1 << 11)) | (1 << 12) | (1 << 9); // güç açık, otomatik anlaşma etkin, yeniden başlat
+            let _ = self.phy_yaz(0, yeni);
+        }
+        self.phy_kilit_birak();
+    }
+
+    /// İnsan okur tanılama: gerçek donanımda "bağlantı yok" sorununu fotoğraftan teşhis edebilmek için.
+    pub fn tanilama(&self) -> alloc::string::String {
+        use alloc::format;
+        let (lu, hiz, fd) = self.canli_baglanti();
+        let mut s = format!(
+            "Ağ kartı: Intel 8086:{:04x}  STATUS={:#010x} CTRL={:#010x}  bağlantı: {}{}",
+            self.urun,
+            self.oku(STATUS),
+            self.oku(CTRL),
+            if lu { "VAR" } else { "YOK" },
+            if lu { format!(", {} Mb/s, {} çift yönlü", hiz, if fd { "tam" } else { "yarım" }) } else { alloc::string::String::new() },
+        );
+        if self.phy_kilit_al() {
+            let id1 = self.phy_oku(2);
+            let id2 = self.phy_oku(3);
+            let ctl = self.phy_oku(0);
+            let dur = self.phy_oku(1);
+            self.phy_kilit_birak();
+            match (id1, id2, ctl, dur) {
+                (Some(a), Some(b), Some(c), Some(d)) => {
+                    s.push_str(&format!(
+                        "\nPHY: kimlik {:04x}:{:04x} ctl={:#06x} durum={:#06x} (güç kapalı: {}, otomatik anlaşma tamam: {}, bağlantı biti: {})",
+                        a, b, c, d,
+                        if c & (1 << 11) != 0 { "EVET" } else { "hayır" },
+                        if d & (1 << 5) != 0 { "evet" } else { "hayır" },
+                        if d & (1 << 2) != 0 { "var" } else { "yok" },
+                    ));
+                    if !lu {
+                        s.push_str("\nİpucu: kablo/anahtar portu/ışıklar; bağlantı yoksa bu iki satırı fotoğraflayıp gönderin.");
+                    }
+                }
+                _ => s.push_str("\nPHY: MDIC okunamadı (sürücü bu PHY'ye erişemiyor)."),
+            }
+        } else {
+            s.push_str("\nPHY: yazılım bayrağı alınamadı (üretici yazılımı/ME PHY'yi kullanıyor olabilir).");
+        }
+        s
     }
 
     /// Alınmış bir çerçeve varsa döndürür ve tamponu aygıta geri verir.

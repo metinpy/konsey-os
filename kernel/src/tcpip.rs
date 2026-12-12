@@ -66,6 +66,16 @@ pub fn adres() -> Option<Ipv4Cidr> {
     YIGIN.lock().as_ref().and_then(|y| y.adres)
 }
 
+/// Ağ kartı tanılaması (çok satırlı metin); ağ kapalıysa boş.
+pub fn ag_tanilama() -> alloc::string::String {
+    YIGIN.lock().as_ref().map(|y| y.cihaz.tanilama()).unwrap_or_default()
+}
+
+/// Fiziksel bağlantı (kablo) var mı? Ağ yığını yoksa false.
+pub fn baglanti_var() -> bool {
+    YIGIN.lock().as_ref().map(|y| y.cihaz.canli_baglanti()).unwrap_or(false)
+}
+
 /// Aygıtın (rastgele) MAC adresi.
 pub fn mac() -> Option<[u8; 6]> {
     YIGIN.lock().as_ref().map(|y| y.cihaz.mac())

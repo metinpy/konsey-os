@@ -354,6 +354,9 @@ impl Kabuk {
         if let Some(m) = tcpip::mac() {
             yazdirln!("MAC (her açılışta rastgele): {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]);
         }
+        for s in tcpip::ag_tanilama().lines() {
+            yazdirln!("{}", s);
+        }
         let (g, d) = (cikis::GECEN.load(core::sync::atomic::Ordering::Relaxed), cikis::DUSEN.load(core::sync::atomic::Ordering::Relaxed));
         yazdirln!("Çıkış filtresi: {} çerçeve geçti, {} düşürüldü ({})", g, d, cikis::dusme_ozeti());
     }

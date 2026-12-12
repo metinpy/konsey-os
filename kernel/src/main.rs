@@ -44,6 +44,7 @@ mod bellek;
 mod cikis;
 mod e1000;
 mod ekran;
+mod fuzz;
 mod fare;
 mod gdt;
 mod grafik;
@@ -61,6 +62,7 @@ mod rng;
 mod seri;
 mod tanilama;
 mod tcpip;
+mod usb;
 mod tls;
 mod tls_tor;
 mod tor;
@@ -306,6 +308,11 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     } else {
         yazdirln!("[ENGEL] Ağ BAŞLATILMADI: kripto sınamaları veya güvenilir rastgelelik sağlanamadı.");
     }
+
+    // ---- USB klavye/fare (xHCI): PS/2 olmayan makineler için
+    masaustu::ilerleme(92, "USB aygıtları");
+    let usb_ozet = usb::baslat(&mut esleyici, &mut ayirici, ofset);
+    yazdirln!("[bilgi] USB: {}", usb_ozet);
 
     // ---- Kabuk: açılış günlüğü kaydedilir, ekran silinir, geri kaydırma açılır, kabuk başlar
     masaustu::ilerleme(97, "Masaüstü hazırlanıyor");

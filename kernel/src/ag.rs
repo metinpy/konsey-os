@@ -291,6 +291,22 @@ impl Ag {
         }
     }
 
+    /// Canlı bağlantı durumu (kablo sonradan takılırsa da doğru). virtio için hep var.
+    pub fn canli_baglanti(&self) -> bool {
+        match self {
+            Ag::Virtio(_) => true,
+            Ag::E1000(e) => e.canli_baglanti().0,
+        }
+    }
+
+    /// Tanılama metni (birden çok satır).
+    pub fn tanilama(&self) -> alloc::string::String {
+        match self {
+            Ag::Virtio(_) => alloc::string::String::from("Ağ kartı: virtio-net (sanal), bağlantı her zaman var."),
+            Ag::E1000(e) => e.tanilama(),
+        }
+    }
+
     pub fn al(&mut self) -> Option<Vec<u8>> {
         match self {
             Ag::Virtio(v) => v.al(),
