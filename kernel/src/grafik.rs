@@ -177,6 +177,23 @@ impl<'a> Tuval<'a> {
         }
     }
 
+    /// Ham RGB resmi `olcek` katında çizer; yalnızca `ust <= satır < alt` aralığı görünür (kaydırma kırpması).
+    pub fn resim(&mut self, x: usize, y: isize, g: usize, h: usize, rgb_: &[u8], olcek: usize, ust: usize, alt: usize, en_cok_g: usize) {
+        if rgb_.len() < g * h * 3 {
+            return;
+        }
+        for j in 0..h * olcek {
+            let yy = y + j as isize;
+            if yy < ust as isize || yy >= alt as isize {
+                continue;
+            }
+            for i in 0..(g * olcek).min(en_cok_g) {
+                let p = &rgb_[(j / olcek * g + i / olcek) * 3..][..3];
+                self.nokta(x + i, yy as usize, (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32);
+            }
+        }
+    }
+
     pub fn daire(&mut self, mx: usize, my: usize, r: usize, c: u32) {
         self.yuvarlak(mx.saturating_sub(r), my.saturating_sub(r), 2 * r, 2 * r, r, c, c, 255);
     }

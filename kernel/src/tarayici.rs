@@ -3,7 +3,7 @@
 //! Gizlilik: yalnızca istenen sayfanın kendisi indirilir (resim, stil, betik İNDİRİLMEZ, JavaScript çalışmaz); trafik
 //! yalnızca Tor'dan geçer (`tor_https`), geçmiş yalnızca RAM'dedir.
 //! Sınır: formlar pencerede doldurulamaz (kabukta `form`/`gonder`); arama DuckDuckGo'nun JavaScript'siz sürümüyledir.
-use crate::{gorev, html, tor_https};
+use crate::{gorev, html, resim, tor_https};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -39,6 +39,21 @@ pub struct Satir {
     pub baglar: Vec<(usize, usize, usize)>,
     /// h1–h3 satırı.
     pub baslik: bool,
+    /// Bu satırdan başlayan resim kutusu (`resimler` sırası).
+    pub resim: Option<usize>,
+}
+
+/// Resim kutusunun kapladığı satır sayısı.
+pub const RESIM_SATIRI: usize = resim::KUTU_Y / 20;
+/// Sayfa zemini (saydam resimler bununla karışır).
+pub const ZEMIN: u32 = 0x14221d;
+
+pub struct SayfaResmi {
+    url: String,
+    pub alt: String,
+    pub bag: Option<usize>,
+    pub veri: Option<resim::Resim>,
+    pub basarisiz: bool,
 }
 
 pub struct Tarayici {
@@ -55,6 +70,10 @@ pub struct Tarayici {
     pub kontroller: Vec<html::Kontrol>,
     /// Klavyenin yazdığı kutu (`kontroller` sırası); None ise adres kutusu.
     pub odak: Option<usize>,
+    /// Resimler indirilsin mi (varsayılan kapalı: her resim ayrı bir istektir).
+    pub resimler_acik: bool,
+    pub resimler: Vec<SayfaResmi>,
+    sayfa_no: u32,
     pub durum: String,
     pub yukleniyor: bool,
     /// Görünen ilk satır.
@@ -80,6 +99,9 @@ pub static TARAYICI: Mutex<Tarayici> = Mutex::new(Tarayici {
     degerler: Vec::new(),
     kontroller: Vec::new(),
     odak: None,
+    resimler_acik: false,
+    resimler: Vec::new(),
+    sayfa_no: 0,
     durum: String::new(),
     yukleniyor: false,
     kaydirma: 0,
@@ -120,13 +142,15 @@ pub fn hazirla(sutun: usize) {
 /// HTML'i satırlara çevirip bağlantı yerlerini işaretlerden çıkarır.
 fn goster(t: &mut Tarayici, metin: &str, host: &str, yol: &str) {
     let taban = (!host.is_empty()).then_some((host, yol));
-    let s = html::metne_cevir_isaretli(metin, t.sutun, taban);
+    let s = html::metne_cevir_isaretli(metin, t.sutun, taban, t.resimler_acik);
     t.baglantilar = s.baglantilar.iter().map(|b| html::yonlendirme_coz(b)).collect();
     t.baslik = s.baslik;
     t.satirlar = satirlari_ayir(&s.satirlar);
     t.degerler = s.formlar.iter().map(|f| f.alanlar.iter().map(|a| a.1.clone()).collect()).collect();
     t.formlar = s.formlar;
     t.kontroller = s.kontroller;
+    t.resimler = s.resimler.into_iter().map(|r| SayfaResmi { url: r.url, alt: r.alt, bag: r.bag, veri: None, basarisiz: false }).collect();
+    t.sayfa_no += 1;
     t.odak = None;
     t.kaydirma = 0;
 }
@@ -142,6 +166,7 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
         let mut sutun = 0usize;
         let mut bas = 0usize;
         let mut baslik = baslikta;
+        let mut resim_no = None;
         for c in s.chars() {
             match html::isaret_coz(c) {
                 Some(html::Isaret::Bas(n)) => {
@@ -160,6 +185,7 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
                     baslik = true;
                 }
                 Some(html::Isaret::BaslikSon) => baslikta = false,
+                Some(html::Isaret::Resim(n)) => resim_no = Some(n),
                 None => {
                     metin.push(c);
                     sutun += 1;
@@ -181,7 +207,10 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
             }
         }
         baglar.retain(|b| b.0 < b.1);
-        v.push(Satir { metin, baglar, baslik });
+        v.push(Satir { metin, baglar, baslik, resim: resim_no });
+        if resim_no.is_some() {
+            v.extend((1..RESIM_SATIRI).map(|_| Satir { metin: String::new(), baglar: Vec::new(), baslik: false, resim: None }));
+        }
     }
     v
 }
@@ -284,10 +313,62 @@ pub fn geri_var() -> bool {
     !TARAYICI.lock().gecmis.is_empty()
 }
 
+pub fn resim_ac_kapat() {
+    let acik = {
+        let mut t = TARAYICI.lock();
+        t.resimler_acik = !t.resimler_acik;
+        t.surum += 1;
+        t.resimler_acik
+    };
+    crate::seri_yazdirln!("[tarayici] resimler {}", if acik { "açık" } else { "kapalı" });
+    yenile();
+}
+
+/// Sıradaki resmi indirip çözer. `false`: indirilecek resim yok.
+async fn sonraki_resim() -> bool {
+    let (i, url, no) = {
+        let t = TARAYICI.lock();
+        if !t.resimler_acik || t.istek.is_some() {
+            return false;
+        }
+        match t.resimler.iter().position(|r| r.veri.is_none() && !r.basarisiz) {
+            Some(i) => (i, t.resimler[i].url.clone(), t.sayfa_no),
+            None => return false,
+        }
+    };
+    let Some(o) = crate::kabuk::tor_onyukleme() else { return false };
+    let cozulen = {
+        let _kilit = ag_kilidi().await;
+        tor_https::resim_getir(&o, &url, resim::EN_COK_BAYT).await
+    };
+    let cozulen = cozulen.and_then(|v| resim::coz(&v, ZEMIN));
+    let mut t = TARAYICI.lock();
+    if t.sayfa_no == no {
+        if let Some(r) = t.resimler.get_mut(i) {
+            crate::seri_yazdirln!("[tarayici] resim {} {}", i + 1, if cozulen.is_some() { "tamam" } else { "gösterilemedi" });
+            r.basarisiz = cozulen.is_none();
+            // boş satır kalmasın: kutuyu resmin yüksekliğine daralt
+            let gereken = cozulen.as_ref().map_or(1, |v| v.y.div_ceil(20).max(1));
+            r.veri = cozulen;
+            if let Some(bas) = t.satirlar.iter().position(|s| s.resim == Some(i)) {
+                let son = (bas + RESIM_SATIRI).min(t.satirlar.len());
+                if bas + gereken < son {
+                    t.satirlar.drain(bas + gereken..son);
+                }
+            }
+            t.surum += 1;
+        }
+    }
+    true
+}
+
 async fn ag_gorevi() {
     loop {
         gorev::uyku_ms(30).await;
-        let Some((hedef, gecmise, govde)) = TARAYICI.lock().istek.take() else { continue };
+        let Some((hedef, gecmise, govde)) = TARAYICI.lock().istek.take() else {
+            sonraki_resim().await;
+            continue;
+        };
         getir(hedef, gecmise, govde).await;
     }
 }
@@ -347,16 +428,18 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) {
         for l in metin.lines() {
             let harfler: Vec<char> = l.trim_end_matches('\r').chars().filter(|c| html::isaret_coz(*c).is_none()).collect();
             if harfler.is_empty() {
-                v.push(Satir { metin: String::new(), baglar: Vec::new(), baslik: false });
+                v.push(Satir { metin: String::new(), baglar: Vec::new(), baslik: false, resim: None });
             }
             for p in harfler.chunks(g) {
-                v.push(Satir { metin: p.iter().collect(), baglar: Vec::new(), baslik: false });
+                v.push(Satir { metin: p.iter().collect(), baglar: Vec::new(), baslik: false, resim: None });
             }
         }
         t.satirlar = v;
         t.baglantilar = Vec::new();
         t.formlar = Vec::new();
         t.kontroller = Vec::new();
+        t.resimler = Vec::new();
+        t.sayfa_no += 1;
         t.degerler = Vec::new();
         t.odak = None;
         t.baslik = String::new();

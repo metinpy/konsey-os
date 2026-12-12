@@ -473,7 +473,7 @@ fn pencere_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, odakta: bool) {
 }
 
 // ---------------- tarayıcı penceresi
-/// (geri düğmesi, yenile düğmesi, adres kutusu)
+/// (geri düğmesi, yenile düğmesi, adres kutusu); resim düğmesi için `resim_kutusu`.
 type Kutu = (usize, usize, usize, usize);
 
 fn arac_kutulari(d: &Durum, p: &Pencere) -> (Kutu, Kutu, Kutu) {
@@ -483,8 +483,14 @@ fn arac_kutulari(d: &Durum, p: &Pencere) -> (Kutu, Kutu, Kutu) {
     let geri = (p.x + 8 * o, y, s, s);
     let yenile = (p.x + 8 * o + s + 6 * o, y, s, s);
     let ax = yenile.0 + s + 8 * o;
-    let adres = (ax, y, (p.x + p.g).saturating_sub(ax + 8 * o), s);
+    let adres = (ax, y, (resim_kutusu(d, p).0).saturating_sub(ax + 8 * o), s);
     (geri, yenile, adres)
+}
+
+fn resim_kutusu(d: &Durum, p: &Pencere) -> Kutu {
+    let o = d.o;
+    let g = 56 * o;
+    (p.x + p.g - g - 8 * o, p.y + d.baslik_h + 6 * o, g, 26 * o)
 }
 
 /// Sayfa alanı: (x, y, sütun, satır). Altında bir durum satırı vardır.
@@ -516,6 +522,10 @@ fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     }
     t.yuvarlak(adres.0, adres.1, adres.2, adres.3, 8 * o, 0x0b1512, 0x0b1512, 255);
     let b = TARAYICI.lock();
+    let r = resim_kutusu(d, p);
+    let (zemin, renk) = if b.resimler_acik { (0x25715a, 0xffffff) } else { (0x2f453d, GRI) };
+    t.yuvarlak(r.0, r.1, r.2, r.3, 7 * o, zemin, zemin, 255);
+    t.yazi_orta(r.0, r.2, r.1 + 5 * o, "Resim", renk, o);
     let cw = Tuval::yazi_genislik("m", o).max(1);
     let sigan = adres.2.saturating_sub(20 * o) / cw;
     let n = b.adres.chars().count();
@@ -579,6 +589,22 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
                 t.yazi(px, ly, &parca, 0x62d5ff, o);
                 t.dikdortgen(px, ly + 16 * o, pg, o, 0x2f7f99);
             }
+        }
+    }
+    // resimler: görünen alanın üstünden başlayanlar da kırpılarak çizilir
+    let geri_say = crate::tarayici::RESIM_SATIRI - 1;
+    let ilk = b.kaydirma.saturating_sub(geri_say);
+    for i in ilk..(b.kaydirma + satir).min(b.satirlar.len()) {
+        let Some(r) = b.satirlar[i].resim.and_then(|n| b.resimler.get(n)) else { continue };
+        let ry = y as isize + (i as isize - b.kaydirma as isize) * 20 * o as isize;
+        match &r.veri {
+            Some(v) => t.resim(x, ry, v.g, v.y, &v.rgb, o, y, y + satir * 20 * o, sutun * cw),
+            None if ry >= y as isize => {
+                let ne = if r.basarisiz { "gösterilemedi" } else { "yükleniyor..." };
+                let yazi: String = format!("[resim {}] {}", ne, r.alt).chars().take(sutun).collect();
+                t.yazi(x, ry as usize, &yazi, GRI, o);
+            }
+            None => {}
         }
     }
     // durum satırı ve konum
@@ -701,6 +727,9 @@ fn tarayici_tikla(d: &Durum) {
         tarayici::geri();
     } else if ic(yenile) {
         tarayici::yenile();
+    } else if ic(resim_kutusu(d, p)) {
+        tarayici::resim_ac_kapat();
+        tarayici_yenile(d, true, true);
     } else if ic(adres) {
         {
             let mut b = TARAYICI.lock();
@@ -718,7 +747,17 @@ fn tarayici_tikla(d: &Durum) {
         let kolon = (d.fx as usize - x) / Tuval::yazi_genislik("m", o).max(1);
         let bag = {
             let b = TARAYICI.lock();
-            b.satirlar.get(b.kaydirma + sira).and_then(|s| s.baglar.iter().find(|&&(bas, son, _)| kolon >= bas && kolon < son).map(|&(_, _, n)| n))
+            let tik = b.kaydirma + sira;
+            let yazidan = b.satirlar.get(tik).and_then(|s| s.baglar.iter().find(|&&(bas, son, _)| kolon >= bas && kolon < son).map(|&(_, _, n)| n));
+            // bağlantılı resme tıklama
+            yazidan.or_else(|| {
+                let ilk = tik.saturating_sub(crate::tarayici::RESIM_SATIRI - 1);
+                (ilk..=tik).rev().filter_map(|i| Some((i, b.satirlar.get(i)?.resim?))).next().and_then(|(i, n)| {
+                    let r = b.resimler.get(n)?;
+                    let v = r.veri.as_ref()?;
+                    ((d.fx as usize - x) < v.g * o && (tik - i) * 20 < v.y).then_some(r.bag).flatten()
+                })
+            })
         };
         match bag {
             Some(n) if n >= crate::html::KOD_DUGME => {

@@ -58,6 +58,7 @@ mod kullanici;
 mod kesme;
 mod masaustu;
 mod pci;
+mod resim;
 mod rng;
 mod seri;
 mod tarayici;

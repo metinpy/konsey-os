@@ -19,7 +19,19 @@ pub struct Sayfa {
     pub formlar: Vec<Form>,
     /// Yalnızca işaretli kipte: pencerede doldurulabilen kutular ve düğmeler.
     pub kontroller: Vec<Kontrol>,
+    /// Yalnızca tarayıcıda resimler açıkken.
+    pub resimler: Vec<ResimBilgi>,
 }
+
+pub struct ResimBilgi {
+    pub url: String,
+    pub alt: String,
+    /// Resim bir bağlantının içindeyse o bağlantının sırası.
+    pub bag: Option<usize>,
+}
+
+const RESIM_BAS: u32 = 0x10_0000;
+pub const EN_COK_RESIM: usize = 8;
 
 pub struct Kontrol {
     pub form: usize,
@@ -127,12 +139,12 @@ const BLOK: &[&str] = &[
 
 /// HTML'i metne çevirir. `genislik`: satır kaydırma sütunu.
 pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> Sayfa {
-    cevir(html, genislik, taban, false)
+    cevir(html, genislik, taban, false, false)
 }
 
 /// Tarayıcı penceresi için: "[n]" yerine bağlantının başına ve sonuna görünmez işaret karakteri koyar.
-pub fn metne_cevir_isaretli(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> Sayfa {
-    cevir(html, genislik, taban, true)
+pub fn metne_cevir_isaretli(html: &str, genislik: usize, taban: Option<(&str, &str)>, resimli: bool) -> Sayfa {
+    cevir(html, genislik, taban, true, resimli)
 }
 
 const ISARET_SON: char = '\u{E001}';
@@ -149,6 +161,7 @@ pub enum Isaret {
     Son,
     BaslikBas,
     BaslikSon,
+    Resim(usize),
 }
 
 /// İşaret karakteri mi? Sıradan karakterlerde `None`.
@@ -159,6 +172,9 @@ pub fn isaret_coz(c: char) -> Option<Isaret> {
         BASLIK_SON => Some(Isaret::BaslikSon),
         _ => {
             let v = c as u32;
+            if (RESIM_BAS..RESIM_BAS + EN_COK_RESIM as u32).contains(&v) {
+                return Some(Isaret::Resim((v - RESIM_BAS) as usize));
+            }
             (ISARET_BAS..=ISARET_BAS + 0xFFFD).contains(&v).then(|| Isaret::Bas((v - ISARET_BAS) as usize))
         }
     }
@@ -170,7 +186,7 @@ fn isaret_bas(cikti: &mut String, kod: usize) {
     }
 }
 
-fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: bool) -> Sayfa {
+fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: bool, resimli: bool) -> Sayfa {
     let mut cikti = String::new();
     let mut baslik = String::new();
     let mut baglantilar: Vec<String> = Vec::new();
@@ -182,6 +198,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
     let mut formlar: Vec<Form> = Vec::new();
     let mut kontroller: Vec<Kontrol> = Vec::new();
     let mut dugme_acik = false;
+    let mut resimler: Vec<ResimBilgi> = Vec::new();
     let mut aktif_form: Option<Form> = None;
     let b = html.as_bytes();
     let mut i = 0;
@@ -262,7 +279,26 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                     }
                 }
                 "img" if !kapanis => {
-                    if let Some(alt) = oznitelik(etiket, "alt") {
+                    let kaynak = oznitelik(etiket, "src").unwrap_or_default();
+                    let kaynak = kaynak.trim();
+                    // data: ve SVG gösterilemez; küçük izleme pikselleri indirilmez
+                    let uygun = resimli
+                        && !kaynak.is_empty()
+                        && !kaynak.to_ascii_lowercase().starts_with("data:")
+                        && !kaynak.to_ascii_lowercase().contains(".svg")
+                        && oznitelik(etiket, "width").map_or(true, |w| w.trim() != "1" && w.trim() != "0");
+                    let tam = if uygun && resimler.len() < EN_COK_RESIM { taban.and_then(|(host, yol)| url_coz(host, yol, kaynak)) } else { None };
+                    if let Some(url) = tam {
+                        if !cikti.ends_with('\n') {
+                            cikti.push('\n');
+                        }
+                        if let Some(c) = char::from_u32(RESIM_BAS + resimler.len() as u32) {
+                            cikti.push(c);
+                        }
+                        cikti.push('\n');
+                        bosluk_bekliyor = false;
+                        resimler.push(ResimBilgi { url, alt: oznitelik(etiket, "alt").unwrap_or_default(), bag: aktif_baglanti });
+                    } else if let Some(alt) = oznitelik(etiket, "alt") {
                         let alt = alt.trim();
                         if !alt.is_empty() {
                             cikti.push_str(&alloc::format!(" [görsel: {}] ", alt));
@@ -439,7 +475,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
     if let Some(f) = aktif_form.take() {
         formlar.push(f);
     }
-    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar, kontroller }
+    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar, kontroller, resimler }
 }
 
 /// Bir mantıksal satırı sözcük sınırlarında `g` sütuna sarar.

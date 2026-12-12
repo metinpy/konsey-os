@@ -35,3 +35,4 @@ sorumlu, proje sahibidir. Aylık (ve her ilgili duyuruda) elle çalıştırılma
 - Otomatik uyarı yok: yeni bir güvenlik duyurusu geldiğinde kimse bildirim almaz.
 - Tor protokolünün yeni özellikleri (ör. conflux) desteklenmiyor. (TLS düzeyinde post-kuantum karma grup X25519MLKEM768
   desteklenir; Tor'un kendi devre el sıkışması hâlâ ntor'dur.)
+- Resim çözücüler (zune-jpeg, zune-png, zune-core, zune-inflate): güvenilmeyen veriyi işler; güvenlik duyuruları öncelikli izlenmeli.

@@ -35,3 +35,6 @@ spin = "0.12.3"
 webpki-roots = "1"
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets"] }
 x86_64 = "0.15.5"
+zune-core = { version = "0.5.4", default-features = false }
+zune-jpeg = { version = "0.5.15", default-features = false }
+zune-png = { version = "0.5.2", default-features = false }

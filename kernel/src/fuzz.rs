@@ -204,7 +204,17 @@ pub fn sinama() -> bool {
     dene!(html_t, |g: &Vec<u8>| html::metne_cevir(&metin(g), 80, None));
     dene!(html_t, |g: &Vec<u8>| html::metne_cevir(&metin(g), 30, Some(("ornek.org", "/d/e/"))));
     dene!(html_t, |g: &Vec<u8>| html::varliklari_coz(&metin(g)));
-    dene!(html_t, |g: &Vec<u8>| html::metne_cevir_isaretli(&metin(g), 40, Some(("ornek.org", "/d/"))));
+    dene!(html_t, |g: &Vec<u8>| html::metne_cevir_isaretli(&metin(g), 40, Some(("ornek.org", "/d/")), true));
+    const PNG: &[u8] = include_bytes!("../varlik/deneme.png");
+    const JPG: &[u8] = include_bytes!("../varlik/deneme.jpg");
+    // tohumlar gerçekten çözülmeli, sonra bozulmuşları denenir
+    if crate::resim::coz(PNG, 0).is_none() || crate::resim::coz(JPG, 0).is_none() {
+        return false;
+    }
+    let png_t: Vec<&[u8]> = alloc::vec![PNG];
+    let jpg_t: Vec<&[u8]> = alloc::vec![JPG];
+    dene!(png_t, |g: &Vec<u8>| crate::resim::coz(g, 0).map(|r| r.g));
+    dene!(jpg_t, |g: &Vec<u8>| crate::resim::coz(g, 0).map(|r| r.g));
     dene!(html_t, |g: &Vec<u8>| html::metin_coz(g, "text/html; charset=iso-8859-9"));
     dene!(html_t, |g: &Vec<u8>| html::metin_coz(g, "text/html; charset=\"utf-8"));
     dene!(url_t, |g: &Vec<u8>| html::url_ayristir(&metin(g)));

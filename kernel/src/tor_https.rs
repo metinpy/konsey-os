@@ -212,13 +212,33 @@ pub async fn https_getir_port(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yo
 
 /// Tek bir HTTPS isteği (yönlendirme izlemez). Çerez kavanozundan Cookie gönderir, Set-Cookie'leri kaydeder.
 pub async fn https_istek(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &str, metot: &str, govde: Option<&[u8]>) -> Result<Yanit, String> {
+    istek_ic(o, ana_bilgisayar, port, yol, metot, govde, true, EN_FAZLA).await
+}
+
+/// Sayfadaki bir resmi indirir: çerez GÖNDERİLMEZ ve KAYDEDİLMEZ (üçüncü taraf izlemesine karşı), en çok 3 adım.
+pub async fn resim_getir(o: &Onyukleme, url: &str, en_fazla: usize) -> Option<Vec<u8>> {
+    let mut simdiki = String::from(url);
+    for _ in 0..3 {
+        let (host, port, yol) = crate::html::url_ayristir(&simdiki)?;
+        let y = crate::gorev::zaman_asimi(45_000, istek_ic(o, &host, port, &yol, "GET", None, false, en_fazla + 16 * 1024)).await?.ok()?;
+        match y.durum_kodu() {
+            200 => return (y.govde.len() <= en_fazla).then_some(y.govde),
+            301 | 302 | 303 | 307 | 308 => simdiki = crate::html::url_coz(&host, &yol, y.baslik("location")?)?,
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn istek_ic(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &str, metot: &str, govde: Option<&[u8]>, cerezli: bool, en_fazla: usize) -> Result<Yanit, String> {
     let akis = tor_akis::tor_baglan(o, ana_bilgisayar, port).await?;
     let mut t = tls::baglan_web(akis, ana_bilgisayar).await.map_err(|e| format!("TLS/sertifika: {:?}", e))?;
     let mut istek = format!(
         "{} {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nAccept-Language: en-US,en;q=0.5\r\nAccept-Encoding: identity\r\n",
         metot, yol, ana_bilgisayar, KULLANICI_AJANI
     );
-    if let Some(c) = cerez_header(ana_bilgisayar) {
+    if let Some(c) = cerez_header(ana_bilgisayar).filter(|_| cerezli) {
         istek.push_str(&format!("Cookie: {}\r\n", c));
     }
     if let Some(g) = govde {
@@ -241,7 +261,7 @@ pub async fn https_istek(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &s
             Ok(0) => break,
             Ok(n) => {
                 tum.extend_from_slice(&tampon[..n]);
-                if tum.len() > EN_FAZLA {
+                if tum.len() > en_fazla {
                     break;
                 }
             }
@@ -260,7 +280,7 @@ pub async fn https_istek(o: &Onyukleme, ana_bilgisayar: &str, port: u16, yol: &s
     let durum = basliklar.lines().next().unwrap_or("").into();
     let govde = tum[bas_sonu + 4..].to_vec();
     let y = Yanit { durum, basliklar, govde };
-    for c in y.basliklar_hepsi("set-cookie") {
+    for c in y.basliklar_hepsi("set-cookie").into_iter().filter(|_| cerezli) {
         cerez_kaydet(ana_bilgisayar, c);
     }
     Ok(y)
