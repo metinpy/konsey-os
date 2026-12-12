@@ -73,3 +73,8 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - Sayfalar metin olarak gösterilir: stil ve JavaScript yoktur; resimler varsayılan olarak kapalıdır. Metin kutusuna tıklayıp yazın, Enter ya da yeşil düğme gönderir (onay kutusu ve açılır liste yoktur). Kiril, Yunan ve Vietnamca görünür; Arapça, Gürcüce, Çince, Japonca, Korece "?" görünür.
 - Yeni bir siteye ilk giriş yeni Tor devresi kurduğu için birkaç saniye, bazen daha uzun sürer; aynı siteye sonraki istekler 10 dakika boyunca aynı devreyi kullanır ve hızlanır.
 - Adres kutusunun sağındaki **Resim** düğmesi resimleri açar (yeşil = açık). Yalnızca JPEG ve PNG, sayfa başına en çok 8 resim. Her resim ayrı bir istektir: üçüncü taraf sunucular isteğinizi görür (çerez gönderilmez). Emin değilseniz kapalı bırakın.
+
+## Lifebook'ta denemeden önce (önemli)
+
+- **Intel AMT/ME'yi BIOS'tan kapatın** (varsa "AMT", "Intel ME", "vPro"). Bu iş makinelerinde yönetim işlemcisi ağ kartını işletim sisteminden bağımsız kullanabilir ve cihazın gerçek kimliğiyle görünebilir; KonseyOS bunu engelleyemez.
+- Kabloyu açmadan önce takın. Ağ görünmezse Kabuk'ta `ag` yazın ve çıkan "Ağ kartı / PCH / PHY" satırlarının fotoğrafını gönderin.

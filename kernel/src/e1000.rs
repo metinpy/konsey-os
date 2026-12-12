@@ -2,9 +2,9 @@
 //! (ör. Fujitsu Lifebook E751'deki 82579LM). Kesme kullanılmaz; RX/TX halkaları yoklanır.
 //! Anonimlik (SARTNAME G4): aygıtın donanım MAC adresi KULLANILMAZ; her açılışta yeni rastgele, yerel yönetilen MAC.
 //!
-//! DURUM (dürüst): QEMU'nun e1000/e1000e taklitlerinde sınanır. GERÇEK 82579LM'de DENENMEDİ. Gerçek PCH aygıtları için
-//! Linux'un e1000e sürücüsü ek işler yapar (PHY başlatma çözümleri, ULP/ME el sıkışması, K1 yapılandırması, NVM
-//! semaforu); bu sürücü bunları YAPMAZ, bu yüzden gerçek donanımda bağlantı hiç kurulmayabilir. Çalışmazsa bu, sürücünün
+//! DURUM (dürüst): QEMU'nun e1000/e1000e taklitlerinde sınanır. GERÇEK 82579LM'de DENENMEDİ. PCH aygıtlarına özgü
+//! adımlar (PHY sıfırlama, SMBus kipinden çıkarma, LANPHYPC) Linux e1000e sürücüsündeki sıra ve sabitlere göre yazıldı;
+//! QEMU bunları taklit ETMEZ, yani hiç çalıştırılmadılar. K1/ULP/EEE ince ayarları yoktur. Çalışmazsa bu, sürücünün
 //! eksikliğidir, kablonun değil.
 use crate::{bellek::KareAyirici, gorev, pci, rng};
 use alloc::vec::Vec;
@@ -16,6 +16,18 @@ use x86_64::{PhysAddr, VirtAddr};
 const MMIO_SANAL: u64 = 0x5555_0001_0000;
 const MDIC: u64 = 0x0020;
 const EXTCNF_CTRL: u64 = 0x0F00;
+const CTRL_EXT: u64 = 0x0018;
+const FEXTNVM3: u64 = 0x003C;
+const FWSM: u64 = 0x5B54;
+const CTRL_LANPHYPC_OVERRIDE: u32 = 1 << 16;
+const CTRL_LANPHYPC_VALUE: u32 = 1 << 17;
+const CTRL_EXT_FORCE_SMBUS: u32 = 1 << 11;
+const CTRL_EXT_DRV_LOAD: u32 = 1 << 28;
+const FWSM_RSPCIPHY: u32 = 1 << 6; // PHY sıfırlamaya izin var
+const FWSM_FW_VALID: u32 = 1 << 15; // ME üretici yazılımı etkin
+const STATUS_LAN_INIT_DONE: u32 = 1 << 9;
+const FEXTNVM3_SAYAC_MASKE: u32 = 0x0C00_0000;
+const FEXTNVM3_SAYAC_50MS: u32 = 0x0800_0000;
 const MMIO_SAYFA: u64 = 32; // 128 KiB
 const RX_ADET: usize = 32;
 const TX_ADET: usize = 16;
@@ -63,6 +75,18 @@ const KIMLIKLER: &[u16] = &[
     0x155A, 0x1559, // I218-LM / I218-V
 ];
 
+/// Yonga setine gömülü (PCH) MAC + ayrı PHY kullanan aygıtlar: ek başlatma adımları gerekir.
+fn pch_mi(urun: u16) -> bool {
+    matches!(urun, 0x10EA | 0x10EB | 0x10EF | 0x10F0 | 0x1502 | 0x1503 | 0x153A | 0x153B | 0x155A | 0x1559)
+}
+
+fn bekle(ms: u64) {
+    let bitis = gorev::simdi_ms() + ms + 1;
+    while gorev::simdi_ms() < bitis {
+        core::hint::spin_loop();
+    }
+}
+
 pub struct E1000 {
     mmio: u64,
     ofset: VirtAddr,
@@ -76,6 +100,8 @@ pub struct E1000 {
     pub donanim_mac: [u8; 6],
     pub baglanti: bool,
     pub urun: u16,
+    /// MDIO üzerindeki PHY adresi (PCH ailesinde 1 ya da 2; kimlik okunarak bulunur).
+    phy_adres: u32,
 }
 
 // Güvenlik: tek işlemcili, işbirlikçi çekirdek; aygıta yalnızca ağ yığınının kilidi altında erişilir (bkz. ag.rs).
@@ -136,23 +162,25 @@ impl E1000 {
             donanim_mac: [0; 6],
             baglanti: false,
             urun: aygit.urun,
+            phy_adres: 1,
         };
 
         // sıfırla: kesmeler kapalı, alma/gönderme kapalı, sonra aygıt sıfırlaması
         ag.yaz(IMC, 0xFFFF_FFFF);
         ag.yaz(RCTL, 0);
         ag.yaz(TCTL, 0x8);
-        let ctrl = ag.oku(CTRL);
-        ag.yaz(CTRL, ctrl | CTRL_RST);
-        for _ in 0..2_000_000 {
-            if ag.oku(CTRL) & CTRL_RST == 0 {
-                break;
+        if pch_mi(ag.urun) {
+            ag.pch_sifirla();
+        } else {
+            let ctrl = ag.oku(CTRL);
+            ag.yaz(CTRL, ctrl | CTRL_RST);
+            for _ in 0..2_000_000 {
+                if ag.oku(CTRL) & CTRL_RST == 0 {
+                    break;
+                }
+                core::hint::spin_loop();
             }
-            core::hint::spin_loop();
-        }
-        let bekle_ms = gorev::simdi_ms() + 20;
-        while gorev::simdi_ms() < bekle_ms {
-            core::hint::spin_loop();
+            bekle(20);
         }
         ag.yaz(IMC, 0xFFFF_FFFF);
         let _ = ag.oku(ICR);
@@ -213,6 +241,8 @@ impl E1000 {
         // TCTL: etkin | dolgu | çarpışma eşiği 15 | çarpışma mesafesi 63
         ag.yaz(TCTL, (1 << 1) | (1 << 3) | (0x0F << 4) | (0x3F << 12));
 
+        ag.phy_bul();
+
         // bağlantı bekle (otomatik anlaşma birkaç saniye sürebilir)
         let bitis = gorev::simdi_ms() + 5_000;
         while gorev::simdi_ms() < bitis {
@@ -237,6 +267,87 @@ impl E1000 {
         Some(ag)
     }
 
+    /// PCH aygıtı sıfırlama: ME izin veriyorsa PHY de sıfırlanır.
+    fn pch_sifirla(&self) {
+        bekle(10);
+        let mut izin = false;
+        for _ in 0..30 {
+            if self.oku(FWSM) & FWSM_RSPCIPHY != 0 {
+                izin = true;
+                break;
+            }
+            bekle(10);
+        }
+        let mut ctrl = self.oku(CTRL) | CTRL_RST;
+        if izin {
+            ctrl |= CTRL_PHY_RST;
+        }
+        let kilit = self.phy_kilit_al();
+        self.yaz(CTRL, ctrl); // ardından hemen okuma YOK: sıfırlama sırasında okumak donanımı kilitleyebilir
+        bekle(20);
+        let f = self.oku(FEXTNVM3);
+        self.yaz(FEXTNVM3, (f & !FEXTNVM3_SAYAC_MASKE) | FEXTNVM3_SAYAC_50MS);
+        if kilit {
+            self.phy_kilit_birak();
+        }
+        if izin {
+            let bitis = gorev::simdi_ms() + 200;
+            while self.oku(STATUS) & STATUS_LAN_INIT_DONE == 0 && gorev::simdi_ms() < bitis {
+                core::hint::spin_loop();
+            }
+            self.yaz(STATUS, self.oku(STATUS) & !STATUS_LAN_INIT_DONE);
+            bekle(10);
+        }
+    }
+
+    /// PHY'yi adres 1 ve 2'de arar (geçerli kimlik döneni seçer).
+    fn phy_adres_dene(&mut self) -> bool {
+        if !self.phy_kilit_al() {
+            return false;
+        }
+        let mut bulundu = false;
+        for adres in [1, 2] {
+            self.phy_adres = adres;
+            if self.phy_oku(2).is_some_and(|id| id != 0 && id != 0xFFFF) {
+                bulundu = true;
+                break;
+            }
+        }
+        if !bulundu {
+            self.phy_adres = 1;
+        }
+        self.phy_kilit_birak();
+        bulundu
+    }
+
+    /// Sürücünün yüklendiğini ME'ye bildirir ve PHY'ye erişilemiyorsa SMBus kipinden çıkarmayı dener.
+    fn phy_bul(&mut self) {
+        if !pch_mi(self.urun) {
+            self.phy_adres_dene();
+            return;
+        }
+        let e = self.oku(CTRL_EXT);
+        self.yaz(CTRL_EXT, (e & !CTRL_EXT_FORCE_SMBUS) | CTRL_EXT_DRV_LOAD);
+        bekle(10);
+        if self.phy_adres_dene() {
+            return;
+        }
+        // PHY yanıt vermiyor: ME yoksa ve sıfırlamaya izin varsa PHY'nin güç hattını yeniden çevir (LANPHYPC)
+        let fwsm = self.oku(FWSM);
+        if fwsm & FWSM_FW_VALID == 0 && fwsm & FWSM_RSPCIPHY != 0 {
+            let f = self.oku(FEXTNVM3);
+            self.yaz(FEXTNVM3, (f & !FEXTNVM3_SAYAC_MASKE) | FEXTNVM3_SAYAC_50MS);
+            let c = self.oku(CTRL);
+            self.yaz(CTRL, (c | CTRL_LANPHYPC_OVERRIDE) & !CTRL_LANPHYPC_VALUE);
+            let _ = self.oku(STATUS);
+            bekle(1);
+            self.yaz(CTRL, self.oku(CTRL) & !CTRL_LANPHYPC_OVERRIDE);
+            let _ = self.oku(STATUS);
+            bekle(50);
+            self.phy_adres_dene();
+        }
+    }
+
     /// Canlı bağlantı durumu: (bağlantı var, hız Mb/s, tam çift yönlü).
     pub fn canli_baglanti(&self) -> (bool, u32, bool) {
         let s = self.oku(STATUS);
@@ -250,7 +361,7 @@ impl E1000 {
 
     /// PHY yazmacı okur (MDIC). ICH/PCH ailesinde yazılım bayrağı (EXTCNF_CTRL.SWFLAG) alınmış olmalıdır.
     fn phy_oku(&self, reg: u32) -> Option<u16> {
-        self.yaz(MDIC, (reg << 16) | (1 << 21) | (2 << 26));
+        self.yaz(MDIC, (reg << 16) | (self.phy_adres << 21) | (2 << 26));
         let bitis = gorev::simdi_ms() + 20;
         while gorev::simdi_ms() < bitis {
             let v = self.oku(MDIC);
@@ -263,7 +374,7 @@ impl E1000 {
     }
 
     fn phy_yaz(&self, reg: u32, deger: u16) -> bool {
-        self.yaz(MDIC, deger as u32 | (reg << 16) | (1 << 21) | (1 << 26));
+        self.yaz(MDIC, deger as u32 | (reg << 16) | (self.phy_adres << 21) | (1 << 26));
         let bitis = gorev::simdi_ms() + 20;
         while gorev::simdi_ms() < bitis {
             let v = self.oku(MDIC);
@@ -317,6 +428,9 @@ impl E1000 {
             if lu { "VAR" } else { "YOK" },
             if lu { format!(", {} Mb/s, {} çift yönlü", hiz, if fd { "tam" } else { "yarım" }) } else { alloc::string::String::new() },
         );
+        if pch_mi(self.urun) {
+            s.push_str(&format!("\nPCH: FWSM={:#010x} CTRL_EXT={:#010x} PHY adresi {}", self.oku(FWSM), self.oku(CTRL_EXT), self.phy_adres));
+        }
         if self.phy_kilit_al() {
             let id1 = self.phy_oku(2);
             let id2 = self.phy_oku(3);

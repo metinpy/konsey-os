@@ -125,3 +125,8 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 ## Güncelleme 8: ek harfler
 
 - Yunan, Kiril, Vietnamca ve yaygın noktalama için 676 harf (`kernel/varlik/ek_yazi.bin`), `ek_yazi_uret.py` ile kurulu Noto Sans Mono yazı tipinden üretildi (SIL Open Font License). QEMU'da torproject.org dil listesinde görüldü.
+
+## Güncelleme 9: 82579LM hazırlığı (hiç çalıştırılmadı)
+
+- PCH kartlarına PHY sıfırlama, SMBus kipinden çıkarma, LANPHYPC ve PHY adresi arama eklendi; `ag` çıktısına FWSM/CTRL_EXT geldi. QEMU bu yolu taklit etmediği için yalnızca ortak kod (PHY adresi arama dahil) sınandı.
+- Anonimlik notu: Intel ME/AMT etkin makinelerde yönetim işlemcisi ağı işletim sisteminden bağımsız kullanabilir; bu çekirdeğin kapsamı dışındadır, BIOS'tan kapatılmalıdır.
