@@ -46,6 +46,11 @@ pub const YARDIM: [(&str, &str); 22] = [
             ("kapat", "gizli verileri sil, ACPI ile kapat"),
 ];
 
+/// Tarayıcı penceresi için doğrulanmış Tor açılışı (bağlı değilse None).
+pub fn tor_onyukleme() -> Option<Arc<Onyukleme>> {
+    TOR.lock().clone()
+}
+
 fn ekran_islem<R>(f: impl FnOnce(&mut ekran::Ekran) -> R) -> Option<R> {
     x86_64::instructions::interrupts::without_interrupts(|| ekran::EKRAN.lock().as_mut().map(f))
 }
@@ -427,6 +432,7 @@ impl Kabuk {
             }
         }
         yazdirln!("\x01Tor dizin otoriteleri ve imzalı uzlaşı doğrulanıyor (~1 dk, 3,5 MB iniyor)...\x02");
+        let _ag = crate::tarayici::ag_kilidi().await;
         match tor_dizin::onyukle().await {
             Ok(mut o) => {
                 o.uzlasi_metni = String::new(); // 3,5 MB'lık ham metne artık gerek yok
@@ -449,7 +455,11 @@ impl Kabuk {
     async fn ip(&mut self) {
         let Some(o) = Self::tor_al() else { return };
         yazdirln!("Tor üzerinden sorgulanıyor (yeni devre, ~10 sn)...");
-        match tor_https::getir_yonlendirmeli(&o, "https://check.torproject.org/api/ip").await {
+        let yanit = {
+            let _ag = crate::tarayici::ag_kilidi().await;
+            tor_https::getir_yonlendirmeli(&o, "https://check.torproject.org/api/ip").await
+        };
+        match yanit {
             Ok((y, _)) => {
                 let g = String::from_utf8_lossy(&y.govde).into_owned();
                 let tor = g.contains("\"IsTor\":true");
@@ -494,6 +504,7 @@ impl Kabuk {
     async fn sinama(&mut self) {
         let Some(o) = Self::tor_al() else { return };
         yazdirln!("HTTPS sınamaları başlıyor (yaklaşık 3 dakika; çıktı [görev D] ile başlar)...");
+        let _ag = crate::tarayici::ag_kilidi().await;
         crate::https_sinamalari(&o).await;
     }
 
@@ -523,7 +534,11 @@ impl Kabuk {
         }
         let tam = if girdi.contains("://") { String::from(girdi) } else { format!("https://{}", girdi) };
         yazdirln!("getiriliyor: {}{} (Tor, yeni devre ~10 sn)...", host, if port == 443 { String::new() } else { format!(":{}", port) });
-        match tor_https::getir_yonlendirmeli(&o, &tam).await {
+        let yanit = {
+            let _ag = crate::tarayici::ag_kilidi().await;
+            tor_https::getir_yonlendirmeli(&o, &tam).await
+        };
+        match yanit {
             Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
             Err(e) => hata(&e),
         }
@@ -539,7 +554,11 @@ impl Kabuk {
         yazdirln!("DuckDuckGo'da aranıyor: {} (Tor, ~15 sn)...", terim);
         // GET isteklerini bot doğrulamasıyla (HTTP 202) reddediyor; formun kendi yöntemi olan POST kabul ediliyor
         let govde = format!("q={}", html::url_kodla(terim)).into_bytes();
-        match tor_https::istek_yonlendirmeli(&o, "https://html.duckduckgo.com/html/", "POST", Some(govde)).await {
+        let yanit = {
+            let _ag = crate::tarayici::ag_kilidi().await;
+            tor_https::istek_yonlendirmeli(&o, "https://html.duckduckgo.com/html/", "POST", Some(govde)).await
+        };
+        match yanit {
             Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
             Err(e) => hata(&e),
         }
@@ -604,12 +623,14 @@ impl Kabuk {
             govde.push_str(&format!("{}={}", html::url_kodla(ad), html::url_kodla(&deger)));
         }
         yazdirln!("{} gönderiliyor: {} (Tor, ~10 sn)...", metot.to_ascii_uppercase(), action);
+        let ag = crate::tarayici::ag_kilidi().await;
         let sonuc = if metot == "post" {
             tor_https::istek_yonlendirmeli(&o, &action, "POST", Some(govde.into_bytes())).await
         } else {
             let ayrac = if action.contains('?') { '&' } else { '?' };
             tor_https::getir_yonlendirmeli(&o, &format!("{}{}{}", action, ayrac, govde)).await
         };
+        drop(ag);
         match sonuc {
             Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
             Err(e) => hata(&e),

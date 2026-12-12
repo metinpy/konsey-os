@@ -272,6 +272,20 @@ impl<'a> Tuval<'a> {
         let hg = get_raster_width(FontWeight::Regular, RasterHeight::Size16);
         let mut cx = x;
         for ch in metin.chars() {
+            let ch = if get_raster(ch, FontWeight::Regular, RasterHeight::Size16).is_some() {
+                ch
+            } else {
+                // yazı tipinde olmayan yaygın işaretlerin tek karakterlik karşılığı
+                match ch {
+                    '\u{2010}'..='\u{2015}' => '-',
+                    '\u{2018}' | '\u{2019}' => '\'',
+                    '\u{201C}' | '\u{201D}' => '"',
+                    '\u{2022}' => '*',
+                    '\u{2026}' => '.',
+                    '\u{00A0}' | '\u{2000}'..='\u{200A}' => ' ',
+                    _ => '?',
+                }
+            };
             let r = get_raster(ch, FontWeight::Regular, RasterHeight::Size16).or_else(|| get_raster('?', FontWeight::Regular, RasterHeight::Size16));
             if let Some(r) = r {
                 for (dy, satir) in r.rows().enumerate() {

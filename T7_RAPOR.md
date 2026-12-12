@@ -103,3 +103,8 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - **Fuzz:** Tor hücre ayrıştırıcısı ve TLS kayıt / Certificate / CertificateVerify eklendi (34.500 girdi, panik yok). Relay hücresi çözümü (şifre ve özet gerektirir) hâlâ kapsam dışı.
 - Ayrıştırıcı değişikliklerinden sonra gerçek ağda Tor bağlantısı ve `ip` yeniden doğrulandı.
 
+## Güncelleme 5: masaüstü ve tarayıcı penceresi
+
+- Pencere yöneticisi, macOS'tan esinli görünüm ve tarayıcı penceresi (`tarayici.rs`). QEMU'da gerçek Tor ağında ölçüldü: başlangıç sayfasından bağlantı, torproject.org, kaydırma, Geri, DuckDuckGo araması.
+- Kabuk ve tarayıcı ağ işlemleri tek kilitle sıraya sokuldu (TLS/Tor kodu eşzamanlı kullanım için yazılmadı).
+- Sınır: tarayıcının TLS parmak izi Tor Browser'ınki DEĞİL (rustls); ziyaret edilen site bu istemciyi ayırt edebilir. Her sayfa için yeni devre kurulur; Tor Browser'ın site başına devre yalıtımı politikasının aynısı değildir. Gerçek donanımda DENENMEDİ.

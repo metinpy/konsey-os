@@ -204,6 +204,7 @@ pub fn sinama() -> bool {
     dene!(html_t, |g: &Vec<u8>| html::metne_cevir(&metin(g), 80, None));
     dene!(html_t, |g: &Vec<u8>| html::metne_cevir(&metin(g), 30, Some(("ornek.org", "/d/e/"))));
     dene!(html_t, |g: &Vec<u8>| html::varliklari_coz(&metin(g)));
+    dene!(html_t, |g: &Vec<u8>| html::metne_cevir_isaretli(&metin(g), 40, Some(("ornek.org", "/d/"))));
     dene!(html_t, |g: &Vec<u8>| html::metin_coz(g, "text/html; charset=iso-8859-9"));
     dene!(html_t, |g: &Vec<u8>| html::metin_coz(g, "text/html; charset=\"utf-8"));
     dene!(url_t, |g: &Vec<u8>| html::url_ayristir(&metin(g)));

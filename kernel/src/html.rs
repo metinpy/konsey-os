@@ -118,6 +118,28 @@ const BLOK: &[&str] = &[
 
 /// HTML'i metne çevirir. `genislik`: satır kaydırma sütunu.
 pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> Sayfa {
+    cevir(html, genislik, taban, false)
+}
+
+/// Tarayıcı penceresi için: "[n]" yerine bağlantının başına ve sonuna görünmez işaret karakteri koyar.
+pub fn metne_cevir_isaretli(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> Sayfa {
+    cevir(html, genislik, taban, true)
+}
+
+const ISARET_SON: char = '\u{E001}';
+const ISARET_BAS: u32 = 0xF0000;
+const ISARET_EN_COK: u32 = 0xFFFD;
+
+/// `Some(Some(n))`: n. bağlantı başlıyor; `Some(None)`: bağlantı bitiyor; `None`: sıradan karakter.
+pub fn isaret_coz(c: char) -> Option<Option<usize>> {
+    if c == ISARET_SON {
+        return Some(None);
+    }
+    let v = c as u32;
+    (ISARET_BAS..=ISARET_BAS + ISARET_EN_COK).contains(&v).then(|| Some((v - ISARET_BAS) as usize))
+}
+
+fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: bool) -> Sayfa {
     let mut cikti = String::new();
     let mut baslik = String::new();
     let mut baglantilar: Vec<String> = Vec::new();
@@ -171,7 +193,11 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
                 "a" => {
                     if kapanis {
                         if let Some(n) = aktif_baglanti.take() {
-                            cikti.push_str(&alloc::format!("[{}]", n + 1));
+                            if isaretli {
+                                cikti.push(ISARET_SON);
+                            } else {
+                                cikti.push_str(&alloc::format!("[{}]", n + 1));
+                            }
                         }
                     } else if let Some(h) = oznitelik(etiket, "href") {
                         let h = h.trim();
@@ -186,6 +212,18 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
                                 None => Some(String::from(h)),
                             };
                             if let Some(t) = tam {
+                                if isaretli {
+                                    if aktif_baglanti.is_some() {
+                                        cikti.push(ISARET_SON);
+                                    }
+                                    if bosluk_bekliyor && !cikti.ends_with('\n') && !cikti.is_empty() && !cikti.ends_with(' ') {
+                                        cikti.push(' ');
+                                        bosluk_bekliyor = false;
+                                    }
+                                    if let Some(c) = char::from_u32(ISARET_BAS + (baglantilar.len() as u32).min(ISARET_EN_COK)) {
+                                        cikti.push(c);
+                                    }
+                                }
                                 baglantilar.push(t);
                                 aktif_baglanti = Some(baglantilar.len() - 1);
                             }
@@ -229,7 +267,9 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
                             None => eylem,
                         };
                         aktif_form = Some(Form { action, metot: if metot == "post" { String::from("post") } else { String::from("get") }, alanlar: Vec::new() });
-                        cikti.push_str(&alloc::format!("[FORM {}: gönder {} ...]\n", formlar.len() + 1, formlar.len() + 1));
+                        if !isaretli {
+                            cikti.push_str(&alloc::format!("[FORM {}: gönder {} ...]\n", formlar.len() + 1, formlar.len() + 1));
+                        }
                     }
                     bosluk_bekliyor = false;
                 }
@@ -246,13 +286,17 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
                             }
                             "submit" | "button" | "image" | "reset" => {
                                 if !deger.is_empty() {
-                                    cikti.push_str(&alloc::format!(" [düğme: {}] ", deger));
+                                    if !isaretli {
+                                        cikti.push_str(&alloc::format!(" [düğme: {}] ", deger));
+                                    }
                                 }
                             }
                             "checkbox" | "radio" | "file" => {}
                             _ => {
                                 if !ad.is_empty() {
-                                    cikti.push_str(&alloc::format!(" [alan: {}] ", ad));
+                                    if !isaretli {
+                                        cikti.push_str(&alloc::format!(" [alan: {}] ", ad));
+                                    }
                                     f.alanlar.push((ad, deger, true));
                                 }
                             }
@@ -283,7 +327,11 @@ pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> 
         if atla.is_some() {
             continue;
         }
-        let parca = varliklari_coz(parca);
+        let mut parca = varliklari_coz(parca);
+        if isaretli {
+            // sayfa metni kendi işaretlerini sokamasın
+            parca.retain(|c| isaret_coz(c).is_none());
+        }
         if baslikta {
             baslik.push_str(parca.trim());
             baslik.push(' ');

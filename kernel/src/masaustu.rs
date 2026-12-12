@@ -8,6 +8,7 @@
 use crate::ekran::{self, Ekran};
 use crate::grafik::*;
 use crate::klavye::Tus;
+use crate::tarayici::{self, TARAYICI};
 use crate::{fare, gorev, kesme};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -35,6 +36,7 @@ enum Eylem {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PTur {
     Kabuk,
+    Tarayici,
     Sistem,
     Yardim,
     Hakkinda,
@@ -94,6 +96,7 @@ struct Durum {
     /// Kabuk penceresi kapatılınca yerini hatırlamak için.
     kabuk_yeri: (usize, usize, usize, usize),
     son_sistem: u64,
+    son_tarayici: u32,
     baslik_h: usize,
     pad: usize,
     dugmeler: Vec<Dugme>,
@@ -187,10 +190,11 @@ pub fn metin_kipine_don(gunluk: Option<String>) {
 
 fn dock_hesapla(d: &mut Durum) {
     let o = d.o;
-    let tanimlar: [(&'static str, Eylem); 11] = [
+    let tanimlar: [(&'static str, Eylem); 12] = [
         ("Hakkında", Eylem::Pencere(PTur::Hakkinda)),
         ("Kabuk", Eylem::Pencere(PTur::Kabuk)),
         ("Bağlan", Eylem::Komut("baglan")),
+        ("Tarayıcı", Eylem::Pencere(PTur::Tarayici)),
         ("IP'm", Eylem::Komut("ip")),
         ("Ara", Eylem::Onek("ara ")),
         ("Sayfa", Eylem::Onek("getir ")),
@@ -287,6 +291,7 @@ fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
     let (ust, alt) = match eylem {
         Eylem::Pencere(PTur::Hakkinda) => (0x17352a, 0x08150f),
         Eylem::Pencere(PTur::Kabuk) => (0x2a3430, 0x070b09),
+        Eylem::Pencere(PTur::Tarayici) => (0x7ee0ff, 0x2563c9),
         Eylem::Pencere(PTur::Sistem) => (0x9aa6a2, 0x58645f),
         Eylem::Pencere(PTur::Yardim) => (0xffd25e, 0xd99a1e),
         Eylem::Komut("baglan") => (0x3fe0a3, 0x108a5e),
@@ -310,6 +315,16 @@ fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
         Eylem::Pencere(PTur::Kabuk) => {
             t.yazi(x + 8 * o, y + 7 * o, ">_", YESIL, o);
             t.dikdortgen(x + 8 * o, y + 29 * o, 24 * o, o, 0x2f4a3f);
+        }
+        Eylem::Pencere(PTur::Tarayici) => {
+            // pusula
+            t.daire(mx, my, 15 * o, beyaz);
+            for i in 0..10 * o {
+                let kalin = (10 * o - i) / 2 + o;
+                t.dikdortgen(mx + i, my - i - o, kalin, 2 * o, 0xe5483b);
+                t.dikdortgen((mx - i).saturating_sub(kalin), my + i - o, kalin, 2 * o, 0x5a6b78);
+            }
+            t.daire(mx, my, 2 * o, 0x33424d);
         }
         Eylem::Pencere(PTur::Sistem) => {
             for (i, kx) in [(0usize, 26usize), (1, 14), (2, 22)] {
@@ -395,6 +410,7 @@ fn dock_ciz(t: &mut Tuval, d: &Durum) {
 fn baslik(tur: PTur) -> &'static str {
     match tur {
         PTur::Kabuk => "Kabuk: KonseyOS",
+        PTur::Tarayici => "Tarayıcı",
         PTur::Sistem => "Sistem durumu",
         PTur::Yardim => "Yardım: komutlar",
         PTur::Hakkinda => "KonseyOS hakkında",
@@ -430,6 +446,11 @@ fn pencere_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, odakta: bool) {
     if p.tur == PTur::Kabuk {
         return;
     }
+    if p.tur == PTur::Tarayici {
+        arac_cubugu_ciz(t, d, p);
+        sayfa_ciz(t, d, p);
+        return;
+    }
     let mut y = p.y + d.baslik_h + 12 * o;
     if p.tur == PTur::Hakkinda {
         let s = 96 * o;
@@ -448,6 +469,208 @@ fn pencere_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, odakta: bool) {
             t.yazi(p.x + 14 * o, y, s, *renk, o);
         }
         y += 20 * o;
+    }
+}
+
+// ---------------- tarayıcı penceresi
+/// (geri düğmesi, yenile düğmesi, adres kutusu)
+type Kutu = (usize, usize, usize, usize);
+
+fn arac_kutulari(d: &Durum, p: &Pencere) -> (Kutu, Kutu, Kutu) {
+    let o = d.o;
+    let y = p.y + d.baslik_h + 6 * o;
+    let s = 26 * o;
+    let geri = (p.x + 8 * o, y, s, s);
+    let yenile = (p.x + 8 * o + s + 6 * o, y, s, s);
+    let ax = yenile.0 + s + 8 * o;
+    let adres = (ax, y, (p.x + p.g).saturating_sub(ax + 8 * o), s);
+    (geri, yenile, adres)
+}
+
+/// Sayfa alanı: (x, y, sütun, satır). Altında bir durum satırı vardır.
+fn sayfa_alani(d: &Durum, p: &Pencere) -> (usize, usize, usize, usize) {
+    let o = d.o;
+    let y = p.y + d.baslik_h + 40 * o;
+    let cw = Tuval::yazi_genislik("m", o).max(1);
+    let sutun = p.g.saturating_sub(28 * o) / cw;
+    let satir = (p.y + p.h).saturating_sub(y + 30 * o) / (20 * o);
+    (p.x + 14 * o, y, sutun, satir)
+}
+
+fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
+    let o = d.o;
+    let (geri, yenile, adres) = arac_kutulari(d, p);
+    t.dikdortgen(p.x + o, p.y + d.baslik_h, p.g - 2 * o, 38 * o, 0x1b2b25);
+    let geri_renk = if tarayici::geri_var() { BEYAZ } else { 0x5f716a };
+    for (k, etiket, renk) in [(geri, "<", geri_renk), (yenile, "", BEYAZ)] {
+        t.yuvarlak(k.0, k.1, k.2, k.3, 7 * o, 0x2f453d, 0x2f453d, 255);
+        t.yazi_orta(k.0, k.2, k.1 + 5 * o, etiket, renk, o);
+    }
+    // yenile: açık halka ve ok ucu (yazı tipinde dönen ok yok)
+    let (mx, my) = (yenile.0 + yenile.2 / 2, yenile.1 + yenile.3 / 2);
+    t.daire(mx, my, 8 * o, BEYAZ);
+    t.daire(mx, my, 6 * o, 0x2f453d);
+    t.dikdortgen(mx + o, my - 9 * o, 9 * o, 8 * o, 0x2f453d);
+    for i in 0..6 * o {
+        t.dikdortgen(mx + 2 * o + i / 2, my - 6 * o + i, 6 * o - i, o, BEYAZ);
+    }
+    t.yuvarlak(adres.0, adres.1, adres.2, adres.3, 8 * o, 0x0b1512, 0x0b1512, 255);
+    let b = TARAYICI.lock();
+    let cw = Tuval::yazi_genislik("m", o).max(1);
+    let sigan = adres.2.saturating_sub(20 * o) / cw;
+    let n = b.adres.chars().count();
+    // uzun adreste sonu (yazılan yer) görünsün
+    let gorunen: String = b.adres.chars().skip(n.saturating_sub(sigan.saturating_sub(1))).collect();
+    let tx = adres.0 + 10 * o;
+    let ty = adres.1 + 5 * o;
+    if b.adres.is_empty() {
+        t.yazi(tx, ty, "Adres ya da arama sözcüğü yazın", GRI, o);
+    } else {
+        let w = t.yazi(tx, ty, &gorunen, if b.secili { GRI } else { BEYAZ }, o);
+        if !b.secili {
+            t.dikdortgen(tx + w + o, ty, 2 * o, 16 * o, YESIL);
+        }
+    }
+}
+
+fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
+    let o = d.o;
+    let (x, y, sutun, satir) = sayfa_alani(d, p);
+    let cw = Tuval::yazi_genislik("m", o).max(1);
+    let govde = 0x14221d;
+    t.dikdortgen(p.x + o, p.y + d.baslik_h + 38 * o, p.g - 2 * o, p.h.saturating_sub(d.baslik_h + 38 * o + 6 * o), govde);
+    let b = TARAYICI.lock();
+    for (i, s) in b.satirlar.iter().skip(b.kaydirma).take(satir).enumerate() {
+        let ly = y + i * 20 * o;
+        let metin: String = s.metin.chars().take(sutun).collect();
+        t.yazi(x, ly, &metin, BEYAZ, o);
+        for &(bas, son, _) in &s.baglar {
+            if bas >= sutun {
+                continue;
+            }
+            let son = son.min(sutun);
+            let parca: String = metin.chars().skip(bas).take(son - bas).collect();
+            t.dikdortgen(x + bas * cw, ly, (son - bas) * cw, 17 * o, govde);
+            t.yazi(x + bas * cw, ly, &parca, 0x62d5ff, o);
+            t.dikdortgen(x + bas * cw, ly + 16 * o, (son - bas) * cw, o, 0x2f7f99);
+        }
+    }
+    // durum satırı ve konum
+    let dy = p.y + p.h - 24 * o;
+    let konum = if b.satirlar.len() > satir {
+        format!("{}-{}/{}", b.kaydirma + 1, (b.kaydirma + satir).min(b.satirlar.len()), b.satirlar.len())
+    } else {
+        String::new()
+    };
+    let kw = Tuval::yazi_genislik(&konum, o);
+    t.yazi((p.x + p.g).saturating_sub(kw + 14 * o), dy, &konum, GRI, o);
+    let sigan = p.g.saturating_sub(kw + 44 * o) / cw;
+    let durum: String = b.durum.chars().take(sigan).collect();
+    t.yazi(x, dy, &durum, if b.yukleniyor { SARI } else { GRI }, o);
+}
+
+fn tarayici_odakta(d: &Durum) -> bool {
+    d.ust == Ust::Yok && d.pencereler.last().map(|p| p.tur == PTur::Tarayici).unwrap_or(false)
+}
+
+/// Odaktaki tarayıcı penceresinin yalnızca araç çubuğunu ya da sayfasını yeniden çizer (en üstte olduğu için güvenli).
+fn tarayici_yenile(d: &Durum, arac: bool, sayfa: bool) {
+    let Some(p) = d.pencereler.last() else { return };
+    ekran_islem(|e| {
+        e.cizim(|t, _| {
+            if arac {
+                arac_cubugu_ciz(t, d, p);
+            }
+            if sayfa {
+                sayfa_ciz(t, d, p);
+            }
+        })
+    });
+}
+
+fn tarayici_kaydir(d: &Durum, delta: isize) {
+    let Some(p) = d.pencereler.last() else { return };
+    let satir = sayfa_alani(d, p).3;
+    let degisti = {
+        let mut b = TARAYICI.lock();
+        let en_cok = b.satirlar.len().saturating_sub(satir) as isize;
+        let yeni = (b.kaydirma as isize + delta).clamp(0, en_cok) as usize;
+        let degisti = yeni != b.kaydirma;
+        b.kaydirma = yeni;
+        degisti
+    };
+    if degisti {
+        tarayici_yenile(d, false, true);
+    }
+}
+
+fn tarayici_tus(d: &Durum, tus: Tus) {
+    let sayfa = d.pencereler.last().map(|p| sayfa_alani(d, p).3 as isize - 1).unwrap_or(10);
+    match tus {
+        Tus::Enter => tarayici::git(),
+        Tus::Asagi => tarayici_kaydir(d, 1),
+        Tus::Yukari => tarayici_kaydir(d, -1),
+        Tus::SayfaAsagi => tarayici_kaydir(d, sayfa),
+        Tus::SayfaYukari => tarayici_kaydir(d, -sayfa),
+        Tus::Basa => tarayici_kaydir(d, -1_000_000),
+        Tus::Sona => tarayici_kaydir(d, 1_000_000),
+        Tus::Harf(_) | Tus::Geri | Tus::Esc | Tus::Sol | Tus::Sag => {
+            {
+                let mut b = TARAYICI.lock();
+                match tus {
+                    Tus::Harf(c) if !c.is_control() => {
+                        if b.secili {
+                            b.adres.clear();
+                        }
+                        b.secili = false;
+                        if b.adres.len() < 2000 {
+                            b.adres.push(c);
+                        }
+                    }
+                    Tus::Geri => {
+                        if b.secili {
+                            b.adres.clear();
+                        }
+                        b.secili = false;
+                        b.adres.pop();
+                    }
+                    Tus::Esc => b.secili = true,
+                    _ => b.secili = false, // ok tuşu: seçimi kaldır, adresin sonundan düzenle
+                }
+            }
+            tarayici_yenile(d, true, false);
+        }
+        _ => {}
+    }
+}
+
+/// Tarayıcı penceresinin içine tıklama.
+fn tarayici_tikla(d: &Durum) {
+    let Some(p) = d.pencereler.last() else { return };
+    let (geri, yenile, adres) = arac_kutulari(d, p);
+    let ic = |k: Kutu| icinde(d.fx, d.fy, k.0, k.1, k.2, k.3);
+    if ic(geri) {
+        tarayici::geri();
+    } else if ic(yenile) {
+        tarayici::yenile();
+    } else if ic(adres) {
+        TARAYICI.lock().secili = true;
+        tarayici_yenile(d, true, false);
+    } else {
+        let o = d.o;
+        let (x, y, sutun, satir) = sayfa_alani(d, p);
+        if !icinde(d.fx, d.fy, x, y, sutun * Tuval::yazi_genislik("m", o), satir * 20 * o) {
+            return;
+        }
+        let sira = (d.fy as usize - y) / (20 * o);
+        let kolon = (d.fx as usize - x) / Tuval::yazi_genislik("m", o).max(1);
+        let bag = {
+            let b = TARAYICI.lock();
+            b.satirlar.get(b.kaydirma + sira).and_then(|s| s.baglar.iter().find(|&&(bas, son, _)| kolon >= bas && kolon < son).map(|&(_, _, n)| n))
+        };
+        if let Some(n) = bag {
+            tarayici::baglanti_ac(n);
+        }
     }
 }
 
@@ -589,8 +812,15 @@ fn pencere_olustur(d: &Durum, tur: PTur) -> Pencere {
         PTur::Sistem => sistem_satirlari(),
         PTur::Yardim => yardim_satirlari(),
         PTur::Hakkinda => hakkinda_satirlari(),
-        PTur::Kabuk => Vec::new(),
+        PTur::Kabuk | PTur::Tarayici => Vec::new(),
     };
+    if tur == PTur::Tarayici {
+        let g = (d.w * 82 / 100).max(d.w.min(640 * o)).min(d.w.saturating_sub(16 * o));
+        let h = d.h.saturating_sub(d.panel_h + d.dock_h + 14 * o);
+        let p = Pencere { tur, x: (d.w - g) / 2, y: d.panel_h + 6 * o, g, h, satirlar };
+        tarayici::hazirla(sayfa_alani(d, &p).2);
+        return p;
+    }
     let en_uzun = satirlar.iter().map(|(s, _)| Tuval::yazi_genislik(s, o)).max().unwrap_or(0);
     let g = (en_uzun + 28 * o).max(380 * o).min(d.w.saturating_sub(24 * o));
     let logo = if tur == PTur::Hakkinda { 108 * o } else { 0 };
@@ -848,6 +1078,7 @@ pub fn baslat() -> bool {
         pencereler: alloc::vec![Pencere { tur: PTur::Kabuk, x: pen_x, y: pen_y, g: pen_g, h: pen_h, satirlar: Vec::new() }],
         kabuk_yeri: (pen_x, pen_y, pen_g, pen_h),
         son_sistem: 0,
+        son_tarayici: 0,
         baslik_h,
         pad,
         dugmeler: Vec::new(),
@@ -895,6 +1126,10 @@ fn isle() {
     // ---- klavye: onay penceresi açıkken ya da odak kabukta değilken tuşlar buraya gelir
     while MODAL.load(Ordering::SeqCst) {
         let Some(t) = kesme::tus_modal_oku() else { break };
+        if tarayici_odakta(d) {
+            tarayici_tus(d, t);
+            continue;
+        }
         match (d.ust, t) {
             (Ust::KapatOnay, Tus::Harf('e')) | (Ust::KapatOnay, Tus::Harf('E')) => crate::guc::kapat(),
             (Ust::YenidenOnay, Tus::Harf('e')) | (Ust::YenidenOnay, Tus::Harf('E')) => crate::guc::yeniden_baslat(),
@@ -919,6 +1154,8 @@ fn isle() {
         hareket |= ev.dx != 0 || ev.dy != 0;
         if ev.tekerlek != 0 && d.ust == Ust::Yok && d.pencereler.last().map(|p| p.tur == PTur::Kabuk).unwrap_or(false) {
             ekran_islem(|e| e.kaydir(-ev.tekerlek as isize * 3));
+        } else if ev.tekerlek != 0 && tarayici_odakta(d) {
+            tarayici_kaydir(d, ev.tekerlek as isize * 3);
         }
         let sol = ev.dugme & 1 != 0;
         if sol && !d.sol {
@@ -966,6 +1203,9 @@ fn isle() {
                 let tutma = icinde(d.fx, d.fy, p.x, p.y, p.g, d.baslik_h).then(|| (d.fx - p.x as i32, d.fy - p.y as i32));
                 one_getir(d, i);
                 d.surukle = tutma;
+                if tutma.is_none() && tarayici_odakta(d) {
+                    tarayici_tikla(d);
+                }
             }
         }
     }
@@ -1002,6 +1242,17 @@ fn isle() {
         d.son_saniye = sn;
         d.son_panel = durum;
         panel_yenile(d);
+    }
+
+    // ---- tarayıcıda yeni içerik ya da durum
+    let surum = TARAYICI.lock().surum;
+    if surum != d.son_tarayici && d.surukle.is_none() && d.ust == Ust::Yok {
+        d.son_tarayici = surum;
+        if tarayici_odakta(d) {
+            tarayici_yenile(d, true, true);
+        } else if d.pencereler.iter().any(|p| p.tur == PTur::Tarayici) {
+            yenile(d, None);
+        }
     }
 
     // ---- Sistem penceresi açıksa içeriği canlı tutulur (yalnızca değişince çizilir)

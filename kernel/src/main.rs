@@ -60,6 +60,7 @@ mod masaustu;
 mod pci;
 mod rng;
 mod seri;
+mod tarayici;
 mod tanilama;
 mod tcpip;
 mod usb;

@@ -65,3 +65,10 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - Sol üstteki **kırmızı** düğme kapatır, **sarı** küçültür (dock simgesine tıklayınca geri gelir). Gri düğmenin işlevi yok.
 - Esc, odaktaki Sistem/Yardım/Hakkında penceresini kapatır. Klavye yalnızca Kabuk penceresi öndeyken kabuğa yazar.
 
+## Tarayıcı
+
+- Dock'taki **Tarayıcı** simgesiyle açılır. Önce **Bağlan** ile Tor'a bağlanın.
+- Üstteki kutuya adres (`torproject.org`) ya da arama sözcüğü yazıp Enter'a basın; arama DuckDuckGo ile yapılır.
+- Mavi bağlantılara tıklayın. **<** geri gider, yuvarlak ok sayfayı yeniler. Tekerlek, ok tuşları ve PgUp/PgDn kaydırır.
+- Sayfalar metin olarak gösterilir: resim, stil ve JavaScript yoktur; formlar pencerede doldurulamaz. Latin dışı yazılar (Kiril, Arap, Çince) "?" görünür.
+- Sayfa yüklenmesi her seferinde yeni Tor devresi kurduğu için 10-30 saniye sürebilir.
