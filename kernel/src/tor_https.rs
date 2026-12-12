@@ -63,6 +63,7 @@ const CEREZ_HOST_EN_FAZLA: usize = 50;
 const CEREZ_ANAHTAR_EN_FAZLA: usize = 30;
 
 pub fn cerezleri_sil() {
+    tor_akis::devreleri_unut();
     CEREZLER.lock().clear();
 }
 

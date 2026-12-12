@@ -543,16 +543,42 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     for (i, s) in b.satirlar.iter().skip(b.kaydirma).take(satir).enumerate() {
         let ly = y + i * 20 * o;
         let metin: String = s.metin.chars().take(sutun).collect();
-        t.yazi(x, ly, &metin, BEYAZ, o);
-        for &(bas, son, _) in &s.baglar {
+        if s.baslik {
+            // kalın görünüm: bir piksel kaydırıp yeniden çiz
+            t.yazi(x, ly, &metin, YESIL, o);
+            t.yazi(x + o, ly, &metin, YESIL, o);
+        } else {
+            t.yazi(x, ly, &metin, BEYAZ, o);
+        }
+        for &(bas, son, kod) in &s.baglar {
             if bas >= sutun {
                 continue;
             }
             let son = son.min(sutun);
+            let (px, pg) = (x + bas * cw, (son - bas) * cw);
             let parca: String = metin.chars().skip(bas).take(son - bas).collect();
-            t.dikdortgen(x + bas * cw, ly, (son - bas) * cw, 17 * o, govde);
-            t.yazi(x + bas * cw, ly, &parca, 0x62d5ff, o);
-            t.dikdortgen(x + bas * cw, ly + 16 * o, (son - bas) * cw, o, 0x2f7f99);
+            if kod >= crate::html::KOD_DUGME {
+                t.yuvarlak(px, ly - o, pg, 19 * o, 6 * o, 0x3f9d7a, 0x25715a, 255);
+                t.yazi(px, ly, &parca, 0xffffff, o);
+            } else if kod >= crate::html::KOD_KUTU {
+                let n = kod - crate::html::KOD_KUTU;
+                let odakta = b.odak == Some(n);
+                t.yuvarlak(px, ly - 2 * o, pg, 20 * o, 6 * o, if odakta { YESIL } else { 0x5d7d71 }, if odakta { YESIL } else { 0x5d7d71 }, 255);
+                t.yuvarlak(px + o, ly - o, pg - 2 * o, 18 * o, 5 * o, 0x0b1512, 0x0b1512, 255);
+                let Some(k) = b.kontroller.get(n) else { continue };
+                let deger = k.alan.and_then(|a| b.degerler.get(k.form).and_then(|d| d.get(a))).map(String::as_str).unwrap_or("");
+                let sigan = (son - bas).saturating_sub(2);
+                let uzun = deger.chars().count();
+                let gorunen: String = deger.chars().skip(uzun.saturating_sub(sigan)).map(|c| if k.gizli { '*' } else { c }).collect();
+                let w = t.yazi(px + cw, ly, &gorunen, BEYAZ, o);
+                if odakta {
+                    t.dikdortgen(px + cw + w + o, ly, 2 * o, 16 * o, YESIL);
+                }
+            } else {
+                t.dikdortgen(px, ly, pg, 17 * o, govde);
+                t.yazi(px, ly, &parca, 0x62d5ff, o);
+                t.dikdortgen(px, ly + 16 * o, pg, o, 0x2f7f99);
+            }
         }
     }
     // durum satırı ve konum
@@ -615,6 +641,28 @@ fn tarayici_tus(d: &Durum, tus: Tus) {
         Tus::Basa => tarayici_kaydir(d, -1_000_000),
         Tus::Sona => tarayici_kaydir(d, 1_000_000),
         Tus::Harf(_) | Tus::Geri | Tus::Esc | Tus::Sol | Tus::Sag => {
+            let kutuda = {
+                let mut g = TARAYICI.lock();
+                let b = &mut *g;
+                match b.odak.and_then(|n| b.kontroller.get(n)).and_then(|k| k.alan.and_then(|a| b.degerler.get_mut(k.form)?.get_mut(a))) {
+                    Some(v) => {
+                        match tus {
+                            Tus::Harf(c) if !c.is_control() && v.len() < 2000 => v.push(c),
+                            Tus::Geri => {
+                                v.pop();
+                            }
+                            Tus::Esc => b.odak = None,
+                            _ => {}
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if kutuda {
+                tarayici_yenile(d, false, true);
+                return;
+            }
             {
                 let mut b = TARAYICI.lock();
                 match tus {
@@ -654,8 +702,12 @@ fn tarayici_tikla(d: &Durum) {
     } else if ic(yenile) {
         tarayici::yenile();
     } else if ic(adres) {
-        TARAYICI.lock().secili = true;
-        tarayici_yenile(d, true, false);
+        {
+            let mut b = TARAYICI.lock();
+            b.secili = true;
+            b.odak = None;
+        }
+        tarayici_yenile(d, true, true);
     } else {
         let o = d.o;
         let (x, y, sutun, satir) = sayfa_alani(d, p);
@@ -668,8 +720,22 @@ fn tarayici_tikla(d: &Durum) {
             let b = TARAYICI.lock();
             b.satirlar.get(b.kaydirma + sira).and_then(|s| s.baglar.iter().find(|&&(bas, son, _)| kolon >= bas && kolon < son).map(|&(_, _, n)| n))
         };
-        if let Some(n) = bag {
-            tarayici::baglanti_ac(n);
+        match bag {
+            Some(n) if n >= crate::html::KOD_DUGME => {
+                let form = TARAYICI.lock().kontroller.get(n - crate::html::KOD_DUGME).map(|k| k.form);
+                if let Some(f) = form {
+                    tarayici::form_gonder(f);
+                }
+            }
+            Some(n) if n >= crate::html::KOD_KUTU => {
+                TARAYICI.lock().odak = Some(n - crate::html::KOD_KUTU);
+                tarayici_yenile(d, false, true);
+            }
+            Some(n) => tarayici::baglanti_ac(n),
+            None => {
+                TARAYICI.lock().odak = None;
+                tarayici_yenile(d, false, true);
+            }
         }
     }
 }

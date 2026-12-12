@@ -1,7 +1,8 @@
 //! `tor_baglan()`: uygulamaların kullanacağı Tor üzerinden TCP akışı (SARTNAME T5).
-//! Her çağrı YENİ bir 3 atlamalı devre kurar (akış yalıtımı: farklı hedefler aynı devreyi paylaşmaz) ve son atlamadan
-//! (çıkış) hedefe BEGIN açar. Hedef adı çıkışta çözülür; bu makineden DNS çıkmaz.
-//! SINIRLAR: devre yeniden kullanımı/önbelleği yok (yavaş ama yalıtımlı), çıkış politikası yalnızca port düzeyinde
+//! Akış yalıtımı SİTE başınadır: aynı `ana_bilgisayar:port` hedefine sonraki istekler 10 dakika boyunca aynı devreyi
+//! kullanır (hızlıdır; çıkış rölesi bu istekleri birbirine bağlayabilir, Tor Browser da site başına böyle yapar).
+//! Farklı siteler asla aynı devreyi paylaşmaz. Hedef adı çıkışta çözülür; bu makineden DNS çıkmaz.
+//! SINIRLAR: çıkış politikası yalnızca port düzeyinde
 //! özetten denetlenir, gelen SENDME etiketleri doğrulanmaz, akış başına zaman aşımı yok.
 use crate::tor_devre::Devre;
 use crate::tor_dizin::{self, Onyukleme};
@@ -13,6 +14,24 @@ pub struct TorAkisi {
     devre: Devre,
     akis: u16,
     pub cikis_ip: [u8; 4],
+    anahtar: String,
+    dogum_ms: u64,
+}
+
+struct Sakli {
+    anahtar: String,
+    devre: Devre,
+    cikis_ip: [u8; 4],
+    dogum_ms: u64,
+}
+
+static HAVUZ: spin::Mutex<alloc::vec::Vec<Sakli>> = spin::Mutex::new(alloc::vec::Vec::new());
+const HAVUZ_EN_COK: usize = 3;
+const DEVRE_OMRU_MS: u64 = 10 * 60 * 1000;
+
+/// Saklanan devreleri unut (çerezler silinirken: eski oturumla bağlantı kalmasın).
+pub fn devreleri_unut() {
+    HAVUZ.lock().clear();
 }
 
 /// `host:port` hedefine Tor üzerinden bağlanır. `host` alan adı ya da IP olabilir.
@@ -21,6 +40,20 @@ pub struct TorAkisi {
 /// en çok 3 deneme. Ad çözülemedi (RESOLVEFAILED) ya da çıkış politikası (EXITPOLICY) gibi kalıcı ret hataları
 /// yeniden denenmez.
 pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi, String> {
+    let anahtar = format!("{}:{}", host.to_ascii_lowercase(), port);
+    let sakli = {
+        let mut h = HAVUZ.lock();
+        h.iter().position(|s| s.anahtar == anahtar).map(|i| h.remove(i))
+    };
+    if let Some(mut s) = sakli {
+        if crate::gorev::simdi_ms() < s.dogum_ms + DEVRE_OMRU_MS {
+            // ölmüş bir devre uzun süre bekletmesin: kısa süre tanı, olmazsa yenisini kur
+            if let Some(Ok(akis)) = crate::gorev::zaman_asimi(20_000, s.devre.akis_ac(&format!("{}:{}", host, port))).await {
+                crate::seri_yazdirln!("[tor] {} için saklı devre yeniden kullanıldı", anahtar);
+                return Ok(TorAkisi { devre: s.devre, akis, cikis_ip: s.cikis_ip, anahtar, dogum_ms: s.dogum_ms });
+            }
+        }
+    }
     let mut son_hata = String::from("bilinmeyen hata");
     for deneme in 1..=3 {
         match crate::gorev::zaman_asimi(60_000, tor_baglan_bir(o, host, port)).await {
@@ -46,7 +79,7 @@ async fn tor_baglan_bir(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi
     let (mut devre, roleler) = tor_dizin::yol_devresi(o, R_EXIT, Some(port)).await?;
     let cikis_ip = roleler[2].ip;
     let akis = devre.akis_ac(&format!("{}:{}", host, port)).await.map_err(|e| format!("akış açılamadı: {:?}", e))?;
-    Ok(TorAkisi { devre, akis, cikis_ip })
+    Ok(TorAkisi { devre, akis, cikis_ip, anahtar: format!("{}:{}", host.to_ascii_lowercase(), port), dogum_ms: crate::gorev::simdi_ms() })
 }
 
 impl crate::tls::BaytAkisi for TorAkisi {
@@ -71,7 +104,19 @@ impl TorAkisi {
         self.devre.akis_oku(self.akis, tampon).await.map_err(|e| format!("{:?}", e))
     }
 
-    pub async fn kapat(self) {
-        self.devre.akis_kapat(self.akis).await;
+    /// Akışı kapatır; devre sağlamsa aynı siteye sonraki istek için saklanır.
+    pub async fn kapat(mut self) {
+        if !self.devre.akis_birak(self.akis).await {
+            self.devre.kapat().await;
+            return;
+        }
+        let tasan = {
+            let mut h = HAVUZ.lock();
+            h.push(Sakli { anahtar: self.anahtar, devre: self.devre, cikis_ip: self.cikis_ip, dogum_ms: self.dogum_ms });
+            (h.len() > HAVUZ_EN_COK).then(|| h.remove(0))
+        };
+        if let Some(eski) = tasan {
+            eski.devre.kapat().await;
+        }
     }
 }

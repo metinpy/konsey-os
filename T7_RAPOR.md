@@ -108,3 +108,11 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Pencere yöneticisi, macOS'tan esinli görünüm ve tarayıcı penceresi (`tarayici.rs`). QEMU'da gerçek Tor ağında ölçüldü: başlangıç sayfasından bağlantı, torproject.org, kaydırma, Geri, DuckDuckGo araması.
 - Kabuk ve tarayıcı ağ işlemleri tek kilitle sıraya sokuldu (TLS/Tor kodu eşzamanlı kullanım için yazılmadı).
 - Sınır: tarayıcının TLS parmak izi Tor Browser'ınki DEĞİL (rustls); ziyaret edilen site bu istemciyi ayırt edebilir. Her sayfa için yeni devre kurulur; Tor Browser'ın site başına devre yalıtımı politikasının aynısı değildir. Gerçek donanımda DENENMEDİ.
+
+## Güncelleme 6: hız ve formlar
+
+- Devre yeniden kullanımı (site başına, 10 dk, en çok 3 devre). ÖLÇÜLDÜ (QEMU, gerçek ağ, tek seferlik): torproject.org ilk 4,0 sn, yenileme 1,4–1,6 sn. Bedeli: çıkış rölesi aynı siteye giden istekleri 10 dk boyunca birbirine bağlayabilir; farklı siteler devre paylaşmaz. `cerezler sil` saklı devreleri de unutur.
+- Tarayıcıda metin kutuları ve gönder düğmeleri (GET/POST); DuckDuckGo formuyla sınandı. Onay kutusu, açılır liste, çok satırlı alan yok.
+- Başlıklar (h1–h3) vurgulu.
+- Bilinen yavaşlık: yol kurulurken erişilemeyen bir dizin rölesine denk gelinirse ek bekleme olur.
+

@@ -17,6 +17,15 @@ pub struct Sayfa {
     pub satirlar: Vec<String>,
     pub baglantilar: Vec<String>,
     pub formlar: Vec<Form>,
+    /// Yalnızca işaretli kipte: pencerede doldurulabilen kutular ve düğmeler.
+    pub kontroller: Vec<Kontrol>,
+}
+
+pub struct Kontrol {
+    pub form: usize,
+    /// Kutu ise formun `alanlar` sırası; `None` gönder düğmesi.
+    pub alan: Option<usize>,
+    pub gizli: bool,
 }
 
 fn varlik_coz(ad: &str) -> Option<char> {
@@ -127,16 +136,38 @@ pub fn metne_cevir_isaretli(html: &str, genislik: usize, taban: Option<(&str, &s
 }
 
 const ISARET_SON: char = '\u{E001}';
+const BASLIK_BAS: char = '\u{E002}';
+const BASLIK_SON: char = '\u{E003}';
 const ISARET_BAS: u32 = 0xF0000;
-const ISARET_EN_COK: u32 = 0xFFFD;
+/// İşaret kodları: < KUTU bağlantı, KUTU.. metin kutusu, DUGME.. gönder düğmesi.
+pub const KOD_KUTU: usize = 0x8000;
+pub const KOD_DUGME: usize = 0xC000;
+const KUTU_GENISLIGI: usize = 30;
 
-/// `Some(Some(n))`: n. bağlantı başlıyor; `Some(None)`: bağlantı bitiyor; `None`: sıradan karakter.
-pub fn isaret_coz(c: char) -> Option<Option<usize>> {
-    if c == ISARET_SON {
-        return Some(None);
+pub enum Isaret {
+    Bas(usize),
+    Son,
+    BaslikBas,
+    BaslikSon,
+}
+
+/// İşaret karakteri mi? Sıradan karakterlerde `None`.
+pub fn isaret_coz(c: char) -> Option<Isaret> {
+    match c {
+        ISARET_SON => Some(Isaret::Son),
+        BASLIK_BAS => Some(Isaret::BaslikBas),
+        BASLIK_SON => Some(Isaret::BaslikSon),
+        _ => {
+            let v = c as u32;
+            (ISARET_BAS..=ISARET_BAS + 0xFFFD).contains(&v).then(|| Isaret::Bas((v - ISARET_BAS) as usize))
+        }
     }
-    let v = c as u32;
-    (ISARET_BAS..=ISARET_BAS + ISARET_EN_COK).contains(&v).then(|| Some((v - ISARET_BAS) as usize))
+}
+
+fn isaret_bas(cikti: &mut String, kod: usize) {
+    if let Some(c) = char::from_u32(ISARET_BAS + kod.min(0xFFFD) as u32) {
+        cikti.push(c);
+    }
 }
 
 fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: bool) -> Sayfa {
@@ -149,6 +180,8 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
     let mut aktif_baglanti: Option<usize> = None;
     let mut bosluk_bekliyor = false;
     let mut formlar: Vec<Form> = Vec::new();
+    let mut kontroller: Vec<Kontrol> = Vec::new();
+    let mut dugme_acik = false;
     let mut aktif_form: Option<Form> = None;
     let b = html.as_bytes();
     let mut i = 0;
@@ -220,9 +253,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                                         cikti.push(' ');
                                         bosluk_bekliyor = false;
                                     }
-                                    if let Some(c) = char::from_u32(ISARET_BAS + (baglantilar.len() as u32).min(ISARET_EN_COK)) {
-                                        cikti.push(c);
-                                    }
+                                    isaret_bas(&mut cikti, baglantilar.len().min(KOD_KUTU - 1));
                                 }
                                 baglantilar.push(t);
                                 aktif_baglanti = Some(baglantilar.len() - 1);
@@ -288,6 +319,13 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                                 if !deger.is_empty() {
                                     if !isaretli {
                                         cikti.push_str(&alloc::format!(" [düğme: {}] ", deger));
+                                    } else if tur != "button" && tur != "reset" && kontroller.len() < 200 {
+                                        cikti.push(' ');
+                                        isaret_bas(&mut cikti, KOD_DUGME + kontroller.len());
+                                        cikti.push_str(&alloc::format!("\u{a0}{}\u{a0}", if deger.trim().is_empty() { String::from("Gönder") } else { deger.trim().replace(' ', "\u{a0}") }));
+                                        cikti.push(ISARET_SON);
+                                        cikti.push(' ');
+                                        kontroller.push(Kontrol { form: formlar.len(), alan: None, gizli: false });
                                     }
                                 }
                             }
@@ -296,6 +334,13 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                                 if !ad.is_empty() {
                                     if !isaretli {
                                         cikti.push_str(&alloc::format!(" [alan: {}] ", ad));
+                                    } else if kontroller.len() < 200 {
+                                        cikti.push(' ');
+                                        isaret_bas(&mut cikti, KOD_KUTU + kontroller.len());
+                                        cikti.extend(core::iter::repeat('\u{a0}').take(KUTU_GENISLIGI.min(genislik.saturating_sub(4))));
+                                        cikti.push(ISARET_SON);
+                                        cikti.push(' ');
+                                        kontroller.push(Kontrol { form: formlar.len(), alan: Some(f.alanlar.len()), gizli: tur == "password" });
                                     }
                                     f.alanlar.push((ad, deger, true));
                                 }
@@ -303,7 +348,26 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                         }
                     }
                 }
+                "button" if isaretli => {
+                    if kapanis {
+                        if core::mem::take(&mut dugme_acik) {
+                            cikti.push(ISARET_SON);
+                        }
+                    } else if aktif_form.is_some() && !dugme_acik && kontroller.len() < 200 {
+                        let tur = oznitelik(etiket, "type").unwrap_or_default().to_ascii_lowercase();
+                        if tur != "button" && tur != "reset" {
+                            cikti.push(' ');
+                            isaret_bas(&mut cikti, KOD_DUGME + kontroller.len());
+                            kontroller.push(Kontrol { form: formlar.len(), alan: None, gizli: false });
+                            dugme_acik = true;
+                        }
+                    }
+                }
                 x if BLOK.contains(&x) => {
+                    // başlık sonu işareti satır sonundan ÖNCE, başı SONRA konur (boş satır üretmesin)
+                    if isaretli && kapanis && matches!(x, "h1" | "h2" | "h3") {
+                        cikti.push(BASLIK_SON);
+                    }
                     let cift = matches!(x, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "blockquote");
                     if !cikti.ends_with('\n') {
                         cikti.push('\n');
@@ -313,6 +377,9 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                     }
                     if x == "hr" {
                         cikti.push_str("--------------------\n");
+                    }
+                    if isaretli && !kapanis && matches!(x, "h1" | "h2" | "h3") {
+                        cikti.push(BASLIK_BAS);
                     }
                     bosluk_bekliyor = false;
                 }
@@ -372,7 +439,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
     if let Some(f) = aktif_form.take() {
         formlar.push(f);
     }
-    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar }
+    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar, kontroller }
 }
 
 /// Bir mantıksal satırı sözcük sınırlarında `g` sütuna sarar.

@@ -238,6 +238,8 @@ pub struct Devre {
     akis_gonderme: i32,
     gelen: Vec<u8>,
     akis_bitti: Option<u8>,
+    /// Bu devrede kapatılmış akışlar: geç gelen hücreleri yok sayılır (devre yeniden kullanılırken).
+    eski_akislar: Vec<u16>,
 }
 
 fn rastgele_devre_kimligi() -> u32 {
@@ -273,7 +275,7 @@ impl Devre {
                     let uz = u16::from_be_bytes([h.yuk[0], h.yuk[1]]) as usize;
                     let yanit = h.yuk.get(2..2 + uz).ok_or(Hata::Protokol("CREATED2 uzunluğu"))?;
                     let km = ntor_bitir(&durum, yanit)?;
-                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![Atlama::yeni(&km)], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None });
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![Atlama::yeni(&km)], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None, eski_akislar: Vec::new() });
                 }
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
@@ -308,7 +310,7 @@ impl Devre {
                         return Err(Hata::Protokol("CREATED_FAST: KH doğrulanamadı"));
                     }
                     let atlama = Atlama::tohumlardan(&k[20..40], &k[40..60], k[60..76].try_into().unwrap(), k[76..92].try_into().unwrap());
-                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None });
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None, eski_akislar: Vec::new() });
                 }
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
@@ -505,6 +507,9 @@ impl Devre {
         self.akis_bitti = None;
         loop {
             let r = self.role_al().await?;
+            if self.eski_hucre(&r).await? {
+                continue;
+            }
             match r.komut {
                 R_CONNECTED if r.akis == akis && r.atlama == son => return Ok(akis),
                 R_END if r.akis == akis => return Err(Hata::AkisReddedildi(r.veri.first().copied().unwrap_or(0))),
@@ -520,6 +525,9 @@ impl Devre {
         let r = self.role_al().await?;
         if r.atlama != son {
             return Err(Hata::Protokol("relay hücresi beklenmeyen atlamadan"));
+        }
+        if self.eski_hucre(&r).await? {
+            return Ok(());
         }
         match r.komut {
             R_DATA if r.akis == akis => {
@@ -579,6 +587,37 @@ impl Devre {
             }
             self.bir_hucre_isle(akis).await?;
         }
+    }
+
+    /// Kapatılmış bir akışa ait hücre mi? Veri hücresi devre penceresinden düşüldüğü için yine sayılır.
+    async fn eski_hucre(&mut self, r: &RoleHucresi) -> Result<bool, Hata> {
+        if r.akis == 0 || !self.eski_akislar.contains(&r.akis) {
+            return Ok(false);
+        }
+        if r.komut == R_DATA {
+            self.alinan_veri_hucresi += 1;
+            if self.alinan_veri_hucresi % DEVRE_SENDME_ARALIGI == 0 {
+                let mut v = Vec::with_capacity(23);
+                v.push(1);
+                v.extend_from_slice(&20u16.to_be_bytes());
+                v.extend_from_slice(&r.etiket);
+                let son = self.atlamalar.len() - 1;
+                self.role_gonder(son, R_SENDME, 0, &v, false).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Akışı kapatır ama devreyi açık bırakır (aynı siteye sonraki istek için). `false`: devre saklanmamalı.
+    pub async fn akis_birak(&mut self, akis: u16) -> bool {
+        let son = self.atlamalar.len() - 1;
+        if self.akis_bitti.is_none() && self.role_gonder(son, R_END, akis, &[6], false).await.is_err() {
+            return false;
+        }
+        self.eski_akislar.push(akis);
+        self.gelen.clear();
+        self.akis_bitti = None;
+        self.eski_akislar.len() < 64
     }
 
     /// Akışı bizden kapatır (END, sebep DONE) ve devreyi yıkar.
