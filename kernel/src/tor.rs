@@ -91,8 +91,40 @@ pub struct Baglanti {
     pub certs_yuku: Vec<u8>,
 }
 
-async fn tam_oku(tls: &mut TorTls, tampon: &mut Vec<u8>, n: usize) -> Result<Vec<u8>, Hata> {
-    while tampon.len() < n {
+/// Tampondaki ilk tam hücreyi ayırır. `Ok(None)`: daha veri gerekiyor (tampona dokunulmaz).
+pub(crate) fn hucre_ayristir(tampon: &mut Vec<u8>, devre_boyutu: usize) -> Result<Option<Hucre>, Hata> {
+    if tampon.len() < devre_boyutu + 1 {
+        return Ok(None);
+    }
+    let devre = if devre_boyutu == 2 {
+        u16::from_be_bytes([tampon[0], tampon[1]]) as u32
+    } else {
+        u32::from_be_bytes([tampon[0], tampon[1], tampon[2], tampon[3]])
+    };
+    let komut = tampon[devre_boyutu];
+    let (bas, uzunluk) = if degisken_mi(komut) {
+        let Some(l) = tampon.get(devre_boyutu + 1..devre_boyutu + 3) else { return Ok(None) };
+        let uzunluk = u16::from_be_bytes([l[0], l[1]]) as usize;
+        if uzunluk > 16 * 1024 {
+            return Err(Hata::Protokol("değişken hücre çok büyük"));
+        }
+        (devre_boyutu + 3, uzunluk)
+    } else {
+        (devre_boyutu + 1, HUCRE_YUK)
+    };
+    if tampon.len() < bas + uzunluk {
+        return Ok(None);
+    }
+    let yuk = tampon[bas..bas + uzunluk].to_vec();
+    tampon.drain(..bas + uzunluk);
+    Ok(Some(Hucre { devre, komut, yuk }))
+}
+
+async fn hucre_oku(tls: &mut TorTls, tampon: &mut Vec<u8>, devre_boyutu: usize) -> Result<Hucre, Hata> {
+    loop {
+        if let Some(h) = hucre_ayristir(tampon, devre_boyutu)? {
+            return Ok(h);
+        }
         let mut parca = [0u8; 2048];
         let k = tls.oku(&mut parca).await?;
         if k == 0 {
@@ -100,28 +132,6 @@ async fn tam_oku(tls: &mut TorTls, tampon: &mut Vec<u8>, n: usize) -> Result<Vec
         }
         tampon.extend_from_slice(&parca[..k]);
     }
-    Ok(tampon.drain(..n).collect())
-}
-
-async fn hucre_oku(tls: &mut TorTls, tampon: &mut Vec<u8>, devre_boyutu: usize) -> Result<Hucre, Hata> {
-    let baslik = tam_oku(tls, tampon, devre_boyutu + 1).await?;
-    let devre = if devre_boyutu == 2 {
-        u16::from_be_bytes([baslik[0], baslik[1]]) as u32
-    } else {
-        u32::from_be_bytes([baslik[0], baslik[1], baslik[2], baslik[3]])
-    };
-    let komut = baslik[devre_boyutu];
-    let yuk = if degisken_mi(komut) {
-        let l = tam_oku(tls, tampon, 2).await?;
-        let uzunluk = u16::from_be_bytes([l[0], l[1]]) as usize;
-        if uzunluk > 16 * 1024 {
-            return Err(Hata::Protokol("değişken hücre çok büyük"));
-        }
-        tam_oku(tls, tampon, uzunluk).await?
-    } else {
-        tam_oku(tls, tampon, HUCRE_YUK).await?
-    };
-    Ok(Hucre { devre, komut, yuk })
 }
 
 /// `tls` üzerinde Tor bağlantı el sıkışmasını yapar ve röle kimliğini doğrular.

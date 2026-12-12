@@ -55,8 +55,8 @@ Yanıt vermeyen röleler için zaman aşımı ve yeniden deneme vardır (devre b
 | Web | `ara`, formlar (`form`/`gonder`, GET/POST), RAM'de çerezler, oturum boyunca sabit giriş rölesi | QEMU'da sınandı |
 | TLS parmak izi | Tor röle bağlantısı için özel TLS 1.3 istemcisi: gerçek Tor 0.4.9'un ClientHello'su birebir taklit (JA3 aynı, X25519MLKEM768 dahil) | ölçüldü (QEMU, gerçek ağ); yalnızca ilk uçuş karşılaştırıldı |
 | Arayüz | Açılış ekranı (KonseyOS logosu), masaüstü: üst panel (Tor/ağ/saat), alt dock (Bağlan, IP'm, Ara, Sayfa, Sistem, Yardım, Temizle, Yeniden, Kapat), başlığından sürüklenen kabuk penceresi, Sistem/Hakkında/Kapat pencereleri; PS/2 fare | tamam (QEMU); gerçek donanımda DENENMEDİ; tek pencere, GPU yok |
-| USB girişi | xHCI sürücüsü: HID boot klavye ve fare (Türkçe Q, otomatik tekrar) | QEMU'da PS/2 kapalıyken ölçüldü; hub ve sıcak takma YOK; gerçek donanımda DENENMEDİ |
-| Dayanıklılık | Açılışta 30 bin bozuk girdiyle ayrıştırıcı fuzz sınaması (HTML, URL, uzlaşı, CERTS, ServerHello) | panik yok (tek sefer 500 bin girdi de geçti); kapsama güdümlü fuzzer DEĞİL |
+| USB girişi | xHCI sürücüsü: HID boot klavye ve fare (Türkçe Q, otomatik tekrar) | QEMU'da PS/2 kapalıyken ölçüldü; hub desteği var (QEMU'da iki kat hub arkasında ölçüldü), sıcak takma YOK; gerçek donanımda DENENMEDİ |
+| Dayanıklılık | Açılışta 34.500 bozuk girdiyle ayrıştırıcı fuzz sınaması (HTML, URL, uzlaşı, CERTS, ServerHello, Tor hücresi, TLS kayıt/sertifika); TLS el sıkışmasında bellek sınırı | panik yok (500 bin girdilik tek seferlik sınama yalnızca ilk 30 bin girdilik hedefler içindi); kapsama güdümlü fuzzer DEĞİL |
 | Derleme | Araç zinciri tarihe sabit, yol kırpma, tekrarlanabilir; `YAMA_TAKIBI.md`, `bagimlilik_kontrol.sh` | doğrulandı (aynı makine) |
 
 Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_DONANIM.md.
@@ -69,7 +69,7 @@ tam RAM silme yok (yalnızca bilinen gizli veriler silinir), kripto kütüphanel
 
 ## Bilinen sınırlar
 
-- Klavye Türkçe Q (PS/2 ve USB boot klavye); fare PS/2 ve USB boot fare. USB hub ve sıcak takma yok.
+- Klavye Türkçe Q (PS/2 ve USB boot klavye); fare PS/2 ve USB boot fare. USB sıcak takma yok.
 - virtio-net yalnızca eski (legacy) G/Ç arayüzüyle ve yoklama ile çalışıyor; gerçek ağ kartı/Wi-Fi sürücüsü yok.
 - Derleyici tarihe sabit (`nightly-2026-12-11`); tekrarlanabilir derleme aynı makinede doğrulandı.
 - Güvenlik denetimi yapılmadı.

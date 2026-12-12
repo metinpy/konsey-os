@@ -44,7 +44,7 @@ Kapanmazsa güç düğmesine basılı tut. USB belleği ancak kapandıktan sonra
 ## Bilinen eksikler (beklenen, hata sayma)
 
 - Wi-Fi ve Realtek ağ kartı sürücüsü yok. İnternet için kablolu Intel (e1000 ailesi) gerekir.
-- USB hub arkasındaki klavye/fare ve sonradan takılan USB cihazlar çalışmaz (cihazlar açılışta takılı olmalı).
+- Sonradan takılan USB cihazlar çalışmaz (klavye ve fare açılışta takılı olmalı). Hub arkasındakiler yalnızca sanal makinede denendi; sorun olursa klavyeyi doğrudan bilgisayara takın.
 - Tarayıcı yok: yalnızca metin sayfa görüntüleyici (`getir`, `ara`). JavaScript, CSS, resim yok (bilinçli).
 - Tek pencere; yeniden boyutlandırma yok. Çizim işlemci ile yapılır (GPU yok), 4K'da yavaş olabilir.
 - Açılışlar arası kalıcı hiçbir şey yok (bilinçli: ağ/kimlik izi bırakmaz).

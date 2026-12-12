@@ -2,7 +2,7 @@
 //! bozulmuş girdilerle zorlanır. Panik, taşma, sonsuz döngü ya da bellek taşması = hata (panik işleyicisi ekranda/seri portta
 //! görünür). Tohum SABİTTİR: aynı girdiler her açılışta aynıdır (tekrarlanabilir); farklı girdiler için `TOHUM` değiştirilir.
 //! Sınır: bu, coverage-guided (kapsama güdümlü) bir fuzzer DEĞİLDİR; sığ ve hızlıdır. Yalnızca bariz çökmeleri yakalar.
-use crate::{html, tls_tor, tor_sertifika, tor_uzlasi};
+use crate::{html, tls_tor, tor, tor_sertifika, tor_uzlasi};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -140,6 +140,49 @@ fn sunucu_hello_tohumu() -> Vec<u8> {
     v
 }
 
+/// VERSIONS (değişken), sabit boylu hücre ve CERTS: `devre_boyutu` = 4.
+fn hucre_tohumu() -> Vec<u8> {
+    let mut v = alloc::vec![0u8, 0, 0, 0, 129, 0, 6, 1, 2, 3, 4, 5, 6];
+    v.extend_from_slice(&[0, 0, 0, 1, 3]);
+    v.extend_from_slice(&[0u8; 509]);
+    v.extend_from_slice(&[0, 0, 0, 7, 130, 0, 0]);
+    v
+}
+
+/// Bir TLS kaydı içinde EncryptedExtensions, Certificate ve CertificateVerify mesajları.
+fn tls_tohumu() -> Vec<u8> {
+    let hs: &[u8] = &[8, 0, 0, 2, 0, 0, 11, 0, 0, 12, 0, 0, 0, 8, 0, 0, 3, 1, 2, 3, 0, 0, 15, 0, 0, 8, 8, 4, 0, 4, 9, 9, 9, 9];
+    let mut v = alloc::vec![0x17u8, 3, 3, 0, hs.len() as u8];
+    v.extend_from_slice(hs);
+    v
+}
+
+/// Hücre akışını sonuna kadar ayırır; her adım tamponu küçültmek zorundadır.
+fn hucreleri_coz(g: &[u8], devre_boyutu: usize) -> usize {
+    let mut t = g.to_vec();
+    let mut n = 0;
+    while let Ok(Some(_)) = tor::hucre_ayristir(&mut t, devre_boyutu) {
+        n += 1;
+    }
+    n
+}
+
+/// TLS kayıtları → el sıkışma mesajları → Certificate / CertificateVerify gövdeleri.
+fn tls_coz(g: &[u8]) -> usize {
+    let mut t = g.to_vec();
+    let mut hs = Vec::new();
+    while let Ok(Some((_, govde))) = tls_tor::kayit_ayristir(&mut t) {
+        hs.extend_from_slice(&govde);
+    }
+    let mut n = 0;
+    while let Some(m) = tls_tor::hs_mesajlari_al(&mut hs) {
+        let _ = core::hint::black_box(tls_tor::sertifika_mesaji_coz(&m[4..]).map(|b| b.len()));
+        let _ = core::hint::black_box(tls_tor::imza_mesaji_coz(&m[4..]).map(|b| b.1.len()));
+        n += 1;
+    }
+    n
+}
+
 /// Her hedefte `TUR` girdi dener; hepsi panik olmadan dönerse true.
 pub fn sinama() -> bool {
     let mut r = Xs(TOHUM);
@@ -185,6 +228,16 @@ pub fn sinama() -> bool {
     let sh_t: Vec<Vec<u8>> = alloc::vec![sunucu_hello_tohumu()];
     dene!(certs_t, |g: &Vec<u8>| tor_sertifika::certs_ayristir(g));
     dene!(sh_t, |g: &Vec<u8>| tls_tor::sunucu_hello_coz(g));
+
+    let hucre_t: Vec<Vec<u8>> = alloc::vec![hucre_tohumu()];
+    let tls_t: Vec<Vec<u8>> = alloc::vec![tls_tohumu()];
+    dene!(hucre_t, |g: &Vec<u8>| hucreleri_coz(g, 4));
+    dene!(hucre_t, |g: &Vec<u8>| hucreleri_coz(g, 2));
+    dene!(tls_t, |g: &Vec<u8>| tls_coz(g));
+    // Ayrıştırıcılar geçerli tohumları gerçekten çözmeli (yoksa fuzz boşa döner).
+    if hucreleri_coz(&hucre_tohumu(), 4) != 3 || tls_coz(&tls_tohumu()) != 3 {
+        return false;
+    }
 
     crate::yazdirln!("      fuzz: {} girdi, panik/taşma yok", say);
     true

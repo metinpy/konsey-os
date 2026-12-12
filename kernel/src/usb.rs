@@ -2,7 +2,7 @@
 //! `yokla` her 10 ms'de görev döngüsünden çağrılır. PS/2 olmayan makineler (ör. HP OmniStudio) için klavye/fare yoludur.
 //!
 //! KAPSAM VE SINIRLAR (dürüst liste):
-//!  - Yalnızca kök (root) port aygıtları; USB hub'ları ve hub arkasındaki aygıtlar DESTEKLENMEZ.
+//!  - Hub'lar ve hub arkasındaki aygıtlar AÇILIŞTA taranır (en çok 5 kat); hub'a sonradan takılan görülmez.
 //!  - Sıcak takma (hotplug) yok: aygıtlar AÇILIŞTA takılı olmalı.
 //!  - Yalnızca BIOS "USB legacy" devri ve standart xHCI; Intel/AMD'ye özgü sorun giderme yamaları yok.
 //!  - Yalnızca QEMU qemu-xhci ile sınandı. Gerçek donanımda (Intel Meteor Lake xHCI vb.) DENENMEDİ; çalışması garanti DEĞİLDİR.
@@ -35,6 +35,8 @@ const TRB_LINK: u32 = 6;
 const TRB_SLOT_AC: u32 = 9;
 const TRB_ADRES: u32 = 11;
 const TRB_YAPILANDIR: u32 = 12;
+const TRB_DEGERLENDIR: u32 = 13;
+const EN_DERIN_HUB: u8 = 5;
 const OLAY_TRANSFER: u32 = 32;
 const OLAY_KOMUT: u32 = 33;
 
@@ -105,6 +107,17 @@ struct UcNokta {
     hatalar: u8,
 }
 
+/// Bir aygıtın USB ağacındaki yeri (slot bağlamına yazılır).
+#[derive(Clone, Copy)]
+struct Konum {
+    kok_port: u8, // 0 tabanlı kök port
+    rota: u32,    // xHCI Route String: kat başına 4 bit
+    derinlik: u8,
+    hiz: u32,     // 1 FS, 2 LS, 3 HS, 4+ SS
+    tt_slot: u8,  // LS/FS aygıtın ardındaki HS hub (yoksa 0)
+    tt_port: u8,
+}
+
 struct Cihaz {
     slot: u8,
     uclar: Vec<UcNokta>,
@@ -125,6 +138,8 @@ pub struct Xhci {
     olay_dongu: bool,
     kontrol_tampon: PhysAddr,
     cihazlar: Vec<Cihaz>,
+    hub_sayisi: usize,
+    notlar: String,
     pub ad: String,
 }
 
@@ -220,6 +235,9 @@ impl Xhci {
     /// Denetim aktarımı (EP0). `yon_in`: veri aygıttan okunur. Okunan veri `kontrol_tampon`'da kalır.
     fn denetim(&mut self, ep0: &mut Halka, slot: u8, kurulum: [u8; 8], uzunluk: u16, yon_in: bool) -> Result<(), &'static str> {
         let kp = u64::from_le_bytes(kurulum);
+        if yon_in {
+            self.sayfa_sifir(self.kontrol_tampon);
+        }
         let trt = if uzunluk == 0 { 0 } else if yon_in { 3 } else { 2 };
         ep0.ekle(kp, 8, (TRB_KURULUM << 10) | (1 << 6) | (trt << 16));
         if uzunluk > 0 {
@@ -307,8 +325,9 @@ fn hid_bul(cfg: &[u8]) -> (u8, Vec<HidUc>) {
 }
 
 impl Xhci {
-    /// Bir kök port aygıtını numaralandırır: slot, adres, tanımlayıcılar, HID uç noktaları. Transfer HENÜZ başlatılmaz.
-    fn numarala(&mut self, port: u8, hiz: u32, ayirici: &mut KareAyirici) -> Result<Option<Cihaz>, &'static str> {
+    /// Bir aygıtı numaralandırır: slot, adres, tanımlayıcılar. HID ise `cihazlar`a eklenir, hub ise portları taranır.
+    /// Transfer HENÜZ başlatılmaz. `Ok(false)`: desteklenmeyen aygıt.
+    fn numarala(&mut self, k: Konum, ayirici: &mut KareAyirici) -> Result<bool, &'static str> {
         let o = self.komut_gonder(0, 0, TRB_SLOT_AC << 10)?;
         let slot = (o[3] >> 24) as u8;
         // aygıt bağlamı (DCBAA girdisi)
@@ -321,14 +340,16 @@ impl Xhci {
         let girdi = ayirici.bitisik(1).ok_or("bellek yok")?;
         let g = self.sayfa_sifir(girdi);
         let cs = self.csz;
-        let mps0: u32 = match hiz {
-            2 => 8,
-            4 | 5 => 512,
-            _ => 64,
+        // Full speed aygıtın EP0 paket boyu 8..64 olabilir: 8 ile başla, tanımlayıcıdan öğren.
+        let mps0: u32 = match k.hiz {
+            1 | 2 => 8,
+            3 => 64,
+            _ => 512,
         };
         yaz32(g, 4, 0b11); // ekle: slot + EP0
-        yaz32(g, cs, (hiz << 20) | (1 << 27));
-        yaz32(g, cs + 4, (port as u32 + 1) << 16);
+        yaz32(g, cs, k.rota | (k.hiz << 20) | (1 << 27));
+        yaz32(g, cs + 4, (k.kok_port as u32 + 1) << 16);
+        yaz32(g, cs + 8, k.tt_slot as u32 | ((k.tt_port as u32) << 8));
         yaz32(g, 2 * cs + 4, (3 << 1) | (4 << 3) | (mps0 << 16));
         yaz32(g, 2 * cs + 8, (ep0.fiziksel as u32) | 1);
         yaz32(g, 2 * cs + 12, (ep0.fiziksel >> 32) as u32);
@@ -336,11 +357,27 @@ impl Xhci {
         self.komut_gonder(girdi.as_u64(), 0, (TRB_ADRES << 10) | ((slot as u32) << 24))?;
         bekle_ms(10);
 
+        if k.hiz == 1 {
+            self.denetim(&mut ep0, slot, [0x80, 6, 0, 1, 0, 0, 8, 0], 8, true)?;
+            let gercek = self.tampon_oku(8)[7] as u32;
+            if matches!(gercek, 16 | 32 | 64) {
+                let g1 = self.sayfa_sifir(girdi);
+                yaz32(g1, 4, 0b10); // yalnızca EP0
+                for d in 0..5 {
+                    yaz32(g1, 2 * cs + 4 * d, oku32(aygit_sanal, cs + 4 * d));
+                }
+                let w = oku32(g1 as *const u8, 2 * cs + 4);
+                yaz32(g1, 2 * cs + 4, (w & 0xFFFF) | (gercek << 16));
+                self.komut_gonder(girdi.as_u64(), 0, (TRB_DEGERLENDIR << 10) | ((slot as u32) << 24))?;
+            }
+        }
+
         // aygıt tanımlayıcısı
         self.denetim(&mut ep0, slot, [0x80, 6, 0, 1, 0, 0, 18, 0], 18, true)?;
         let dev = self.tampon_oku(18);
         if dev[4] == 9 {
-            return Ok(None); // hub: desteklenmiyor
+            self.hub(&mut ep0, slot, aygit_sanal, k, ayirici)?;
+            return Ok(true);
         }
         // yapılandırma tanımlayıcısı: önce 9 bayt, sonra tamamı
         self.denetim(&mut ep0, slot, [0x80, 6, 0, 2, 0, 0, 9, 0], 9, true)?;
@@ -350,7 +387,7 @@ impl Xhci {
         let cfg = self.tampon_oku(toplam);
         let (cfg_deger, hid) = hid_bul(&cfg);
         if hid.is_empty() {
-            return Ok(None);
+            return Ok(false);
         }
 
         // uç noktaları yapılandır
@@ -374,7 +411,7 @@ impl Xhci {
             let halka = Halka::yeni(ayirici, self.ofset).ok_or("bellek yok")?;
             let tampon = ayirici.bitisik(1).ok_or("bellek yok")?;
             let tampon_sanal = self.sayfa_sifir(tampon);
-            let ham_aralik = if hiz == 1 || hiz == 2 { ilog2(h.aralik as u32) + 3 } else { (h.aralik as u32).saturating_sub(1) };
+            let ham_aralik = if k.hiz == 1 || k.hiz == 2 { ilog2(h.aralik as u32) + 3 } else { (h.aralik as u32).saturating_sub(1) };
             let aralik = ham_aralik.min(15);
             let ep = (dci as usize + 1) * cs;
             yaz32(g2, ep, aralik << 16);
@@ -399,7 +436,7 @@ impl Xhci {
             });
         }
         if uclar.is_empty() {
-            return Ok(None);
+            return Ok(false);
         }
         yaz32(g2, 4, ekle_bayrak);
         let s0 = oku32(g2 as *const u8, cs);
@@ -411,7 +448,104 @@ impl Xhci {
             let _ = self.denetim(&mut ep0, slot, [0x21, 0x0B, 0, 0, u.arayuz, 0, 0, 0], 0, false);
             let _ = self.denetim(&mut ep0, slot, [0x21, 0x0A, 0, 0, u.arayuz, 0, 0, 0], 0, false);
         }
-        Ok(Some(Cihaz { slot, uclar }))
+        self.cihazlar.push(Cihaz { slot, uclar });
+        Ok(true)
+    }
+
+    /// Hub: yapılandır, xHCI'ye hub olduğunu bildir, portlara güç ver, takılı aygıtları sıfırlayıp numaralandır.
+    fn hub(&mut self, ep0: &mut Halka, slot: u8, aygit_sanal: *mut u8, k: Konum, ayirici: &mut KareAyirici) -> Result<(), &'static str> {
+        if k.derinlik >= EN_DERIN_HUB {
+            return Err("hub zinciri çok derin");
+        }
+        let ss = k.hiz >= 4;
+        self.denetim(ep0, slot, [0x80, 6, 0, 2, 0, 0, 9, 0], 9, true)?;
+        let cfg_deger = self.tampon_oku(9)[5];
+        self.denetim(ep0, slot, [0x00, 9, cfg_deger, 0, 0, 0, 0, 0], 0, false)?;
+        if ss {
+            self.denetim(ep0, slot, [0x20, 12, k.derinlik, 0, 0, 0, 0, 0], 0, false)?; // SET_HUB_DEPTH
+        }
+        let tur = if ss { 0x2A } else { 0x29 };
+        self.denetim(ep0, slot, [0xA0, 6, 0, tur, 0, 0, 8, 0], 8, true)?;
+        let h = self.tampon_oku(8);
+        let portlar = h[2].min(15);
+        let guc_ms = h[5] as u64 * 2;
+        let ttt = if k.hiz == 3 { ((h[3] >> 5) & 3) as u32 } else { 0 };
+
+        let cs = self.csz;
+        let girdi = ayirici.bitisik(1).ok_or("bellek yok")?;
+        let g = self.sayfa_sifir(girdi);
+        yaz32(g, 4, 1); // yalnızca slot bağlamı
+        for d in 0..4 {
+            yaz32(g, cs + 4 * d, oku32(aygit_sanal, 4 * d));
+        }
+        yaz32(g, cs, oku32(g as *const u8, cs) | (1 << 26));
+        yaz32(g, cs + 4, (oku32(g as *const u8, cs + 4) & 0x00FF_FFFF) | ((portlar as u32) << 24));
+        yaz32(g, cs + 8, oku32(g as *const u8, cs + 8) | (ttt << 16));
+        yaz32(g, cs + 12, 0);
+        self.komut_gonder(girdi.as_u64(), 0, (TRB_YAPILANDIR << 10) | ((slot as u32) << 24))?;
+        self.hub_sayisi += 1;
+
+        for p in 1..=portlar {
+            self.denetim(ep0, slot, [0x23, 3, 8, 0, p, 0, 0, 0], 0, false)?; // PORT_POWER
+        }
+        bekle_ms(guc_ms + 100);
+        for p in 1..=portlar {
+            if let Err(e) = self.hub_port(ep0, slot, p, k, ayirici) {
+                let not = format!(" hub(port{}).{}:{}", k.kok_port + 1, p, e);
+                self.notlar.push_str(&not);
+            }
+        }
+        Ok(())
+    }
+
+    fn port_durumu(&mut self, ep0: &mut Halka, slot: u8, p: u8) -> Result<(u16, u16), &'static str> {
+        self.denetim(ep0, slot, [0xA3, 0, 0, 0, p, 0, 4, 0], 4, true)?;
+        let v = self.tampon_oku(4);
+        Ok((u16::from_le_bytes([v[0], v[1]]), u16::from_le_bytes([v[2], v[3]])))
+    }
+
+    fn hub_port(&mut self, ep0: &mut Halka, slot: u8, p: u8, k: Konum, ayirici: &mut KareAyirici) -> Result<(), &'static str> {
+        if self.port_durumu(ep0, slot, p)?.0 & 1 == 0 {
+            return Ok(()); // boş port
+        }
+        self.denetim(ep0, slot, [0x23, 3, 4, 0, p, 0, 0, 0], 0, false)?; // PORT_RESET
+        let bitis = gorev::simdi_ms() + 800;
+        loop {
+            bekle_ms(10);
+            if self.port_durumu(ep0, slot, p)?.1 & (1 << 4) != 0 {
+                break;
+            }
+            if gorev::simdi_ms() >= bitis {
+                return Err("port sıfırlanamadı");
+            }
+        }
+        self.denetim(ep0, slot, [0x23, 1, 20, 0, p, 0, 0, 0], 0, false)?; // C_PORT_RESET
+        self.denetim(ep0, slot, [0x23, 1, 16, 0, p, 0, 0, 0], 0, false)?; // C_PORT_CONNECTION
+        bekle_ms(20);
+        let (durum, _) = self.port_durumu(ep0, slot, p)?;
+        if durum & 2 == 0 {
+            return Err("port etkinleşmedi");
+        }
+        let hiz = if k.hiz >= 4 {
+            4
+        } else if durum & (1 << 9) != 0 {
+            2
+        } else if durum & (1 << 10) != 0 {
+            3
+        } else {
+            1
+        };
+        // LS/FS aygıt: en yakın HS hub'ın işlem çeviricisi (TT) kullanılır.
+        let (tt_slot, tt_port) = match hiz {
+            1 | 2 if k.hiz == 3 => (slot, p),
+            1 | 2 => (k.tt_slot, k.tt_port),
+            _ => (0, 0),
+        };
+        let cocuk = Konum { kok_port: k.kok_port, rota: k.rota | ((p as u32) << (4 * k.derinlik as u32)), derinlik: k.derinlik + 1, hiz, tt_slot, tt_port };
+        if !self.numarala(cocuk, ayirici)? {
+            return Err("desteklenmeyen aygıt");
+        }
+        Ok(())
     }
 
     fn o_dcbaap(&self) -> u64 {
@@ -503,6 +637,8 @@ fn dene(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: 
         olay_dongu: true,
         kontrol_tampon: PhysAddr::new(0),
         cihazlar: Vec::new(),
+        hub_sayisi: 0,
+        notlar: String::new(),
         ad: format!("{:04x}:{:04x}", a.satici, a.urun),
     };
     devret(&x);
@@ -568,7 +704,6 @@ fn dene(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: 
     }
 
     // portlar
-    let mut notlar = String::new();
     for p in 0..x.max_port {
         let mut sc = x.o32(x.portsc(p));
         if sc & 1 == 0 {
@@ -587,20 +722,21 @@ fn dene(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: 
             bekle_ms(15);
             sc = x.o32(x.portsc(p));
             if sc & 2 == 0 {
-                notlar.push_str(&format!(" port{}:etkinleşmedi", p + 1));
+                x.notlar.push_str(&format!(" port{}:etkinleşmedi", p + 1));
                 continue;
             }
         }
         let hiz = (sc >> 10) & 0xF;
-        match x.numarala(p, hiz, ayirici) {
-            Ok(Some(c)) => x.cihazlar.push(c),
-            Ok(None) => notlar.push_str(&format!(" port{}:desteklenmeyen aygıt", p + 1)),
-            Err(e) => notlar.push_str(&format!(" port{}:{}", p + 1, e)),
+        let k = Konum { kok_port: p, rota: 0, derinlik: 0, hiz, tt_slot: 0, tt_port: 0 };
+        match x.numarala(k, ayirici) {
+            Ok(true) => {}
+            Ok(false) => x.notlar.push_str(&format!(" port{}:desteklenmeyen aygıt", p + 1)),
+            Err(e) => x.notlar.push_str(&format!(" port{}:{}", p + 1, e)),
         }
     }
-    if !notlar.is_empty() {
-        crate::seri_yazdirln!("[usb] {}:{}", x.ad, notlar);
-        crate::yazdirln!("[usb] {}:{}", x.ad, notlar);
+    if !x.notlar.is_empty() {
+        crate::seri_yazdirln!("[usb] {}:{}", x.ad, x.notlar);
+        crate::yazdirln!("[usb] {}:{}", x.ad, x.notlar);
     }
     x.oku_baslat();
     Ok(x)
@@ -616,10 +752,12 @@ pub fn baslat(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, o
     }
     let mut klavye = 0;
     let mut fare_s = 0;
+    let mut hub_s = 0;
     let mut hatalar = String::new();
     for (i, a) in adaylar.iter().take(EN_COK_DENETLEYICI).enumerate() {
         match dene(esleyici, ayirici, ofset, a, i) {
             Ok(x) => {
+                hub_s += x.hub_sayisi;
                 for c in &x.cihazlar {
                     for u in &c.uclar {
                         match u.tur {
@@ -633,7 +771,7 @@ pub fn baslat(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, o
             Err(e) => hatalar.push_str(&format!(" [{:04x}:{:04x}: {}]", a.satici, a.urun, e)),
         }
     }
-    let ozet = format!("{} xHCI, {} USB klavye, {} USB fare{}", adaylar.len(), klavye, fare_s, hatalar);
+    let ozet = format!("{} xHCI, {} USB klavye, {} USB fare, {} hub{}", adaylar.len(), klavye, fare_s, hub_s, hatalar);
     *OZET.lock() = ozet.clone();
     if klavye + fare_s > 0 {
         gorev::baslat(async {

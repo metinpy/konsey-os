@@ -95,3 +95,11 @@ Yukarıdaki "açık konular" listesindeki her madde için SONUÇ (ölçüm kanı
 
 Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-Fi sürücüsü, açılışlar arası kalıcı giriş rölesi, web kipi TLS parmak izi
 (gerçek bir Firefox/Tor Browser yakalaması olmadan tahminle taklit edilmedi), USB hub/sıcak takma, tarayıcı (JS/CSS/resim bilinçli yok).
+
+## Güncelleme 4
+
+- **USB hub:** `usb.rs` hub'ları ve arkasındaki aygıtları açılışta tarar. QEMU'da klavye iki hub, fare bir hub arkasındayken PS/2 kapalı olarak ölçüldü (`USB_KIPI=hub ./usb_dene.sh`). Full speed aygıtlarda EP0 paket boyu artık aygıttan öğreniliyor (önceden 64 varsayılıyordu; 8 baytlık gerçek klavyelerde sorun çıkarabilirdi). Gerçek donanımda DENENMEDİ; hub'ın TT (LS/FS aygıt, HS hub) yolu QEMU'da sınanamadı.
+- **Bulunan ve kapatılan açık:** özel TLS el sıkışmasında sunucunun gönderdiği veri sınırsız biriktiriliyordu; kötü niyetli bir sunucu belleği tüketip çekirdeği çökertebilirdi. Artık 128 KiB ve 128 kayıt sınırı var (sınırın kendisi kötü sunucuyla sınanmadı).
+- **Fuzz:** Tor hücre ayrıştırıcısı ve TLS kayıt / Certificate / CertificateVerify eklendi (34.500 girdi, panik yok). Relay hücresi çözümü (şifre ve özet gerektirir) hâlâ kapsam dışı.
+- Ayrıştırıcı değişikliklerinden sonra gerçek ağda Tor bağlantısı ve `ip` yeniden doğrulandı.
+

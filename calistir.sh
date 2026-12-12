@@ -19,6 +19,10 @@ USB_ARG=()
 if [ "${USB:-hayir}" = "evet" ]; then
   USB_ARG=(-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0)
 fi
+if [ "${USB:-hayir}" = "hub" ]; then
+  # klavye iki hub arkasında, fare bir hub arkasında
+  USB_ARG=(-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1 -device usb-hub,bus=xhci.0,port=1.2 -device usb-kbd,bus=xhci.0,port=1.2.1 -device usb-mouse,bus=xhci.0,port=1.3)
+fi
 case "$NIC" in
   e1000e) NIC_ARG=(-device e1000e,netdev=n0) ;;
   e1000) NIC_ARG=(-device e1000,netdev=n0) ;;

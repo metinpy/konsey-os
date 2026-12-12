@@ -518,31 +518,41 @@ pub struct OzelTls<A: BaytAkisi> {
     kapandi: bool,
 }
 
-async fn kayit_oku<A: BaytAkisi>(akis: &mut A, gelen: &mut Vec<u8>) -> Result<([u8; 5], Vec<u8>), Hata> {
-    async fn doldur<A: BaytAkisi>(akis: &mut A, gelen: &mut Vec<u8>, n: usize) -> Result<(), Hata> {
-        while gelen.len() < n {
-            let mut t = [0u8; 4096];
-            let k = akis.oku(&mut t).await?;
-            if k == 0 {
-                return Err(Hata::Kapandi);
-            }
-            gelen.extend_from_slice(&t[..k]);
-        }
-        Ok(())
-    }
-    doldur(akis, gelen, 5).await?;
-    let baslik: [u8; 5] = gelen[..5].try_into().unwrap();
+/// El sıkışmada sunucudan kabul edilen en fazla bayt ve kayıt: bellek tüketme ve sonsuz kayıt saldırısına karşı sınır.
+const HS_EN_COK_BAYT: usize = 128 * 1024;
+const HS_EN_COK_KAYIT: usize = 128;
+
+/// Tampondaki ilk tam TLS kaydını ayırır. `Ok(None)`: daha veri gerekiyor.
+pub(crate) fn kayit_ayristir(gelen: &mut Vec<u8>) -> Result<Option<([u8; 5], Vec<u8>)>, Hata> {
+    let Some(b) = gelen.get(..5) else { return Ok(None) };
+    let baslik: [u8; 5] = [b[0], b[1], b[2], b[3], b[4]];
     let uz = u16::from_be_bytes([baslik[3], baslik[4]]) as usize;
     if uz > 16384 + 256 {
         return protokol("TLS kaydı çok büyük");
     }
-    doldur(akis, gelen, 5 + uz).await?;
+    if gelen.len() < 5 + uz {
+        return Ok(None);
+    }
     let govde = gelen[5..5 + uz].to_vec();
     gelen.drain(..5 + uz);
-    Ok((baslik, govde))
+    Ok(Some((baslik, govde)))
 }
 
-fn hs_mesajlari_al(tampon: &mut Vec<u8>) -> Option<Vec<u8>> {
+async fn kayit_oku<A: BaytAkisi>(akis: &mut A, gelen: &mut Vec<u8>) -> Result<([u8; 5], Vec<u8>), Hata> {
+    loop {
+        if let Some(k) = kayit_ayristir(gelen)? {
+            return Ok(k);
+        }
+        let mut t = [0u8; 4096];
+        let n = akis.oku(&mut t).await?;
+        if n == 0 {
+            return Err(Hata::Kapandi);
+        }
+        gelen.extend_from_slice(&t[..n]);
+    }
+}
+
+pub(crate) fn hs_mesajlari_al(tampon: &mut Vec<u8>) -> Option<Vec<u8>> {
     if tampon.len() < 4 {
         return None;
     }
@@ -551,6 +561,26 @@ fn hs_mesajlari_al(tampon: &mut Vec<u8>) -> Option<Vec<u8>> {
         return None;
     }
     Some(tampon.drain(..4 + uz).collect())
+}
+
+/// Certificate gövdesinden ilk (uç) sertifikayı çıkarır: bağlam(1) liste(3) { veri(3) ... }
+pub(crate) fn sertifika_mesaji_coz(g: &[u8]) -> Result<&[u8], Hata> {
+    let bag = *g.first().ok_or(Hata::Yapilandirma("Certificate boş"))? as usize;
+    let p = 1 + bag + 3;
+    let uz = g.get(p..p + 3).ok_or(Hata::Yapilandirma("Certificate kısa"))?;
+    let n = ((uz[0] as usize) << 16) | ((uz[1] as usize) << 8) | uz[2] as usize;
+    g.get(p + 3..p + 3 + n).ok_or(Hata::Yapilandirma("Certificate taşıyor"))
+}
+
+/// CertificateVerify gövdesi: şema(2) uzunluk(2) imza
+pub(crate) fn imza_mesaji_coz(g: &[u8]) -> Result<(u16, &[u8]), Hata> {
+    if g.len() < 4 {
+        return protokol("CertificateVerify kısa");
+    }
+    let sema = u16::from_be_bytes([g[0], g[1]]);
+    let sl = u16::from_be_bytes([g[2], g[3]]) as usize;
+    let imza = g.get(4..4 + sl).ok_or(Hata::Yapilandirma("CertificateVerify taşıyor"))?;
+    Ok((sema, imza))
 }
 
 /// `akis` üzerinde Tor-benzeri TLS 1.3 el sıkışması yapar.
@@ -569,8 +599,13 @@ pub async fn baglan<A: BaytAkisi>(mut akis: A) -> Result<OzelTls<A>, Hata> {
     let mut hrr_oldu = false;
 
     // --- ServerHello (ya da HelloRetryRequest)
+    let mut kayit_sayisi = 0usize;
     let (sh, sh_mesaj) = loop {
         let (baslik, govde) = kayit_oku(&mut akis, &mut gelen).await?;
+        kayit_sayisi += 1;
+        if kayit_sayisi > HS_EN_COK_KAYIT {
+            return protokol("el sıkışmada çok fazla kayıt");
+        }
         match baslik[0] {
             0x14 => continue, // ChangeCipherSpec (uyumluluk kipi): yok say
             0x15 => return protokol("sunucu el sıkışmada uyarı (alert) gönderdi"),
@@ -641,6 +676,10 @@ pub async fn baglan<A: BaytAkisi>(mut akis: A) -> Result<OzelTls<A>, Hata> {
     let mut transkript_sf: Vec<u8> = Vec::new();
     while sunucu_bitti.is_none() {
         let (baslik, govde) = kayit_oku(&mut akis, &mut gelen).await?;
+        kayit_sayisi += 1;
+        if kayit_sayisi > HS_EN_COK_KAYIT {
+            return protokol("el sıkışmada çok fazla kayıt");
+        }
         match baslik[0] {
             0x14 => continue,
             0x15 => return protokol("sunucu el sıkışmada uyarı (alert) gönderdi"),
@@ -652,28 +691,17 @@ pub async fn baglan<A: BaytAkisi>(mut akis: A) -> Result<OzelTls<A>, Hata> {
             return protokol("el sıkışmada el sıkışma dışı iç kayıt");
         }
         hs_tampon.extend_from_slice(&veri);
+        if hs_tampon.len() + transkript_sf.len() > HS_EN_COK_BAYT {
+            return protokol("el sıkışma verisi sınırı aştı");
+        }
         while let Some(mesaj) = hs_mesajlari_al(&mut hs_tampon) {
             match mesaj[0] {
                 8 => {} // EncryptedExtensions
-                11 => {
-                    // Certificate: bağlam(1) liste(3) { veri(3) ... uzantılar(2) ... }
-                    let g = &mesaj[4..];
-                    let bag = *g.first().ok_or(Hata::Yapilandirma("Certificate boş"))? as usize;
-                    let p = 1 + bag + 3;
-                    let uz = g.get(p..p + 3).ok_or(Hata::Yapilandirma("Certificate kısa"))?;
-                    let n = ((uz[0] as usize) << 16) | ((uz[1] as usize) << 8) | uz[2] as usize;
-                    son_sertifika = Some(g.get(p + 3..p + 3 + n).ok_or(Hata::Yapilandirma("Certificate taşıyor"))?.to_vec());
-                }
+                11 => son_sertifika = Some(sertifika_mesaji_coz(&mesaj[4..])?.to_vec()),
                 15 => {
                     // CertificateVerify: imza, o ana kadarki transkript üzerinden
                     let sertifika = son_sertifika.as_ref().ok_or(Hata::Yapilandirma("CertificateVerify, Certificate'tan önce"))?;
-                    let g = &mesaj[4..];
-                    if g.len() < 4 {
-                        return protokol("CertificateVerify kısa");
-                    }
-                    let sema = u16::from_be_bytes([g[0], g[1]]);
-                    let sl = u16::from_be_bytes([g[2], g[3]]) as usize;
-                    let imza = g.get(4..4 + sl).ok_or(Hata::Yapilandirma("CertificateVerify taşıyor"))?;
+                    let (sema, imza) = imza_mesaji_coz(&mesaj[4..])?;
                     let mut girdi = vec![0x20u8; 64];
                     girdi.extend_from_slice(b"TLS 1.3, server CertificateVerify");
                     girdi.push(0);

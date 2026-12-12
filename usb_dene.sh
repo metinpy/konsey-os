@@ -7,7 +7,7 @@ VM="python3 $HOME/vmtest/vm.py"
 MON() { python3 "$KOK/mon_komut.py" "$KOK/kmon.sock" "$1" "${2:-0.3}" >/dev/null; }
 bekle() { python3 -c "import time;time.sleep($1)"; }
 rm -f kmon.sock seri.log usb_*.png
-USB=evet MAKINE_EK=",i8042=off" setsid ./calistir.sh > /tmp/usb_calistir.log 2>&1 &
+USB=${USB_KIPI:-evet} MAKINE_EK=",i8042=off" setsid ./calistir.sh > /tmp/usb_calistir.log 2>&1 &
 for i in $(seq 1 300); do [ -S kmon.sock ] && break; bekle 1; done
 for i in $(seq 1 90); do grep -aq "Başlamak için\|PANİK" seri.log 2>/dev/null && break; bekle 1; done
 bekle 2
