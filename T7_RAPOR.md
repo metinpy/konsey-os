@@ -62,3 +62,21 @@ hedeflerin hepsi Tor rölesi. Açık kalanlar: kullanıcıya dönük uygulama/ka
 yönlendirme/çerez/JavaScript yok; "güvenilir saat" RTC'nin imzalı uzlaşı penceresine sıkıştırılmışıdır (hâlâ pencere kadar belirsizlik).
 (`badssl.com` süresi-dolmuş/kendinden imzalı sitelerine Tor çıkışlarından bağlanılamadı; bu nedenle o iki durum canlı siteyle değil,
 yukarıdaki saat/kök sınamalarıyla ölçüldü.)
+
+## Güncelleme 2 (2026-12-12): açık konuların durumu
+
+Yukarıdaki "açık konular" listesindeki her madde için SONUÇ (ölçüm kanıtıyla; "çözüldü" yalnızca ölçülenler için yazıldı):
+
+| Konu | Sonuç | Kanıt / neden |
+|------|-------|---------------|
+| Kapanışta RAM silme, `kapat` | **çözüldü (bilinen sırlar için)** | QEMU RAM dökümü: kabuğa yazılan işaret kapat/yenidenbaslat ÖNCESİ bulundu (ASCII 1, UTF-32 3), SONRASI 0. ACPI S5 ile sanal makine "paused (shutdown)". Silinmeyenler: çekirdek imajı, stack, sayfa tabloları, DMA tamponları. Gerçek donanımda DENENMEDİ. |
+| Giriş rölesi (guard) kalıcılığı | **kısmen** | Oturum boyunca sabit (4 devrede 1 giriş, orta/çıkış farklı; hata veren elenir). Açılışlar ARASI kalıcılık için yazılabilir depolama gerekir; disk yok (tasarım gereği). |
+| Derleyici sabit / tekrarlanabilir derleme (G11) | **çözüldü** | `nightly-2026-12-11` (aynı rustc commit karması) + `trim-paths`: farklı araç zinciri adı ve dizinle iki temiz derleme birebir aynı ELF (SHA-256 `35e5eb67…14b4`). Aynı makinede; farklı makinede denenmedi. |
+| Kripto / bağımlılık denetimi | **kısmen** | `cargo audit`: 174 paket, bilinen güvenlik açığı 0, 2 bakımsız uyarı (çekirdek ikilisini etkilemiyor). İnsan/üçüncü taraf DENETİMİ yapılamaz ve yapılmadı. |
+| G12 yama takibi | **süreç belgelendi** | `YAMA_TAKIBI.md` + `bagimlilik_kontrol.sh`. Otomasyon/bildirim yok; sorumlu proje sahibi. |
+| JavaScript, CSS, görseller | **bilinçli olarak YOK** | Saldırı yüzeyini ve parmak izini büyütürler (Tor Browser'ın "en güvenli" kipi de JavaScript'i kapatır); JS motoru sıfırdan yazmak bu proje kapsamında gerçekçi değil. |
+| Formlar, çerezler, arama | **çözüldü** | `form`/`gonder` (GET/POST), RAM'de çerez kavanozu (açılış sınaması), `ara` (DuckDuckGo, POST). QEMU'da gerçek sonuçlar alındı. Çerez canlı sınaması hız sınırına (HTTP 429) takıldı; yalnızca birim sınamayla doğrulandı. |
+| TLS parmak izi | **ölçüldü, KAPANMADI** | Gerçek Tor istemcisi: 17 şifre takımı (CBC dahil), `X25519MLKEM768`, sabit uzantı sırası. Bizimki: 10 şifre, ML-KEM yok, uzantı sırası her bağlantıda rastgele (rustls). Bire bir eşleşme rustls ile mümkün değil (CBC yok, sıra rastgele, ML-KEM yok); ancak özel bir TLS istemcisi ve ML-KEM gerektirir. |
+| Gerçek ağ kartı | **kısmen** | Intel e1000 ailesi sürücüsü (82579LM dahil kimlikler) QEMU e1000/e1000e'de uçtan uca sınandı. Gerçek 82579LM'de DENENMEDİ; PHY/ULP/ME çözümleri yok. RTL8125 (HP OmniStudio) ve Wi-Fi: YOK. |
+| USB klavye | **YOK** | xHCI + HID sürücüsü yazılmadı (PS/2 var). |
+| Gerçek donanımda çalıştırma | **YAPILAMADI** | Bu ortamdan erişimim yok. Tanılama imajı hazır (`tanilama_imaji.sh`); sonuçlar kullanıcının makinesinden gelmeli. |

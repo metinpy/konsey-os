@@ -3,7 +3,7 @@
 //! DNS sorgusu yapmaz (SARTNAME G3). İsim çözümleme Tor üzerinden yapılacaktır.
 //! Bu modül dışarıya yalnızca "hedef IP + port'a TCP bağlan" arayüzünü verir; uygulamalar ham
 //! paket/soket erişimi görmez (SARTNAME bölüm 3: tek çıkış yolu ilkesi için ilk adım).
-use crate::ag::VirtioAg;
+use crate::ag::Ag;
 use crate::gorev;
 use crate::rng;
 use alloc::vec;
@@ -16,7 +16,7 @@ use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Cid
 use spin::Mutex;
 
 struct Yigin {
-    cihaz: VirtioAg,
+    cihaz: Ag,
     arayuz: Interface,
     soketler: SocketSet<'static>,
     dhcp: SocketHandle,
@@ -38,8 +38,8 @@ pub enum Hata {
 }
 
 /// Ağ yığınını kurar (cihaz yığına taşınır).
-pub fn kur(mut cihaz: VirtioAg) {
-    let mut ayar = Config::new(HardwareAddress::Ethernet(EthernetAddress(cihaz.mac)));
+pub fn kur(mut cihaz: Ag) {
+    let mut ayar = Config::new(HardwareAddress::Ethernet(EthernetAddress(cihaz.mac())));
     ayar.random_seed = rng::u64();
     let arayuz = Interface::new(ayar, &mut cihaz, simdi());
     let mut soketler = SocketSet::new(vec![]);
@@ -68,7 +68,7 @@ pub fn adres() -> Option<Ipv4Cidr> {
 
 /// Aygıtın (rastgele) MAC adresi.
 pub fn mac() -> Option<[u8; 6]> {
-    YIGIN.lock().as_ref().map(|y| y.cihaz.mac)
+    YIGIN.lock().as_ref().map(|y| y.cihaz.mac())
 }
 
 /// Yığını bir adım ilerletir (yürütücü her turda çağırır).

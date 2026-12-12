@@ -42,6 +42,7 @@ mod ag;
 mod apic;
 mod bellek;
 mod cikis;
+mod e1000;
 mod ekran;
 mod gdt;
 mod gorev;
@@ -270,13 +271,20 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     // (başarısızlık anonimliği düşürmez: rastgele MAC/port ve ileride TLS/Tor anahtarları buna bağlı).
     let mut ag_acik = false;
     if kat_tamam && guvenli_rastgelelik {
-        match ag::VirtioAg::baslat(&mut ayirici, ofset) {
+        match ag::Ag::baslat(&mut esleyici, &mut ayirici, ofset) {
             Some(aygit) => {
-                yazdirln!("[tamam] virtio-net bulundu; donanım MAC kullanılmıyor, rastgele MAC: {:02x?}", aygit.mac);
+                yazdirln!(
+                    "[tamam] ağ aygıtı bulundu: {}; donanım MAC kullanılmıyor, rastgele MAC: {:02x?}",
+                    aygit.ad(),
+                    aygit.mac()
+                );
+                if !aygit.baglanti_var() {
+                    yazdirln!("[uyarı] ağ kartında fiziksel bağlantı (link) YOK: kablo takılı mı? (ya da sürücü bu donanımı henüz başlatamıyor)");
+                }
                 tcpip::kur(aygit);
                 ag_acik = true;
             }
-            None => yazdirln!("[uyarı] virtio-net aygıtı bulunamadı"),
+            None => yazdirln!("[uyarı] desteklenen ağ aygıtı bulunamadı (virtio-net, Intel e1000 ailesi)"),
         }
     } else {
         yazdirln!("[ENGEL] Ağ BAŞLATILMADI: kripto sınamaları veya güvenilir rastgelelik sağlanamadı.");

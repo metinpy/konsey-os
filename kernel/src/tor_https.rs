@@ -156,9 +156,29 @@ pub async fn istek_yonlendirmeli(o: &Onyukleme, url: &str, metot: &str, govde: O
     let mut govde = govde;
     for _ in 0..6 {
         let (host, port, yol) = crate::html::url_ayristir(&simdiki).ok_or_else(|| format!("geçersiz adres: {}", simdiki))?;
-        let y = crate::gorev::zaman_asimi(120_000, https_istek(o, &host, port, &yol, &metot, govde.as_deref()))
-            .await
-            .ok_or_else(|| String::from("sayfa getirme zaman aşımı (120 sn)"))??;
+        // Geçici (ağ/çıkış) hataları YENİ devreyle en çok 3 kez denenir. Sertifika hataları, geçersiz adres ve kalıcı
+        // çıkış retleri (ad çözülemedi, çıkış politikası) ASLA yeniden denenmez: güvenlik/doğruluk hatalarıdır.
+        let mut y: Option<Yanit> = None;
+        let mut son_hata = String::new();
+        for deneme in 1..=3 {
+            let sonuc = crate::gorev::zaman_asimi(120_000, https_istek(o, &host, port, &yol, &metot, govde.as_deref())).await;
+            match sonuc {
+                Some(Ok(r)) => {
+                    y = Some(r);
+                    break;
+                }
+                Some(Err(e)) => {
+                    let kalici = e.contains("InvalidCertificate") || e.contains("AkisReddedildi(2)") || e.contains("AkisReddedildi(4)");
+                    son_hata = e;
+                    if kalici {
+                        return Err(son_hata);
+                    }
+                }
+                None => son_hata = String::from("sayfa getirme zaman aşımı (120 sn)"),
+            }
+            crate::yazdirln!("\x03[https] deneme {} başarısız: {}; yeni devreyle yeniden deneniyor...\x02", deneme, son_hata);
+        }
+        let y = y.ok_or(son_hata)?;
         let kod = y.durum_kodu();
         if matches!(kod, 301 | 302 | 303 | 307 | 308) {
             let konum = y.baslik("location").ok_or_else(|| String::from("yönlendirme var ama Location başlığı yok"))?;

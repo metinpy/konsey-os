@@ -9,6 +9,7 @@ use core::sync::atomic::{fence, Ordering};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::time::Instant;
 use x86_64::instructions::port::Port;
+use x86_64::structures::paging::{Mapper, Size4KiB};
 use x86_64::{PhysAddr, VirtAddr};
 
 const RX_ADET: usize = 16;
@@ -216,13 +217,9 @@ impl VirtioAg {
         }
     }
 
-    /// Çerçeveyi gönderir ve aygıt tamamlayana kadar yoklar.
-    pub fn gonder(&mut self, cerceve: &[u8]) {
+    /// HAM gönderim (filtreleme YAPMAZ): yalnızca `Ag::gonder` çağırmalıdır. Aygıt tamamlayana kadar yoklar.
+    pub(crate) fn gonder_ham(&mut self, cerceve: &[u8]) {
         if cerceve.len() + BASLIK > TAMPON {
-            return;
-        }
-        // TEK ÇIKIŞ NOKTASI (T6): çıkış filtresinden geçemeyen çerçeve cihaza HİÇ verilmez.
-        if !crate::cikis::filtre(cerceve) {
             return;
         }
         unsafe {
@@ -253,10 +250,70 @@ impl VirtioAg {
     }
 }
 
+
+// ---- ağ aygıtı soyutlaması
+
+/// Ağ aygıtı: virtio-net (sanal makine) ya da Intel e1000 ailesi (gerçek donanım). TÜM çıkış çerçeveleri `gonder`
+/// içindeki çıkış filtresinden geçer (T6 tek çıkış noktası); sürücülerin ham gönderimi dışarıya açık değildir.
+pub enum Ag {
+    Virtio(VirtioAg),
+    E1000(crate::e1000::E1000),
+}
+
+impl Ag {
+    /// Önce virtio-net, yoksa e1000 ailesi aranır.
+    pub fn baslat(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: VirtAddr) -> Option<Ag> {
+        if let Some(v) = VirtioAg::baslat(ayirici, ofset) {
+            return Some(Ag::Virtio(v));
+        }
+        crate::e1000::E1000::baslat(esleyici, ayirici, ofset).map(Ag::E1000)
+    }
+
+    pub fn mac(&self) -> [u8; 6] {
+        match self {
+            Ag::Virtio(v) => v.mac,
+            Ag::E1000(e) => e.mac,
+        }
+    }
+
+    pub fn ad(&self) -> &'static str {
+        match self {
+            Ag::Virtio(_) => "virtio-net",
+            Ag::E1000(_) => "Intel e1000 ailesi",
+        }
+    }
+
+    /// Fiziksel bağlantı (kablo/anlaşma) var mı? virtio için her zaman evet.
+    pub fn baglanti_var(&self) -> bool {
+        match self {
+            Ag::Virtio(_) => true,
+            Ag::E1000(e) => e.baglanti,
+        }
+    }
+
+    pub fn al(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Ag::Virtio(v) => v.al(),
+            Ag::E1000(e) => e.al(),
+        }
+    }
+
+    /// TEK ÇIKIŞ NOKTASI (T6): çıkış filtresinden geçemeyen çerçeve cihaza HİÇ verilmez.
+    pub fn gonder(&mut self, cerceve: &[u8]) {
+        if !crate::cikis::filtre(cerceve) {
+            return;
+        }
+        match self {
+            Ag::Virtio(v) => v.gonder_ham(cerceve),
+            Ag::E1000(e) => e.gonder_ham(cerceve),
+        }
+    }
+}
+
 // ---- smoltcp bağlantısı
 
 pub struct AlmaJetonu(Vec<u8>);
-pub struct GondermeJetonu<'a>(&'a mut VirtioAg);
+pub struct GondermeJetonu<'a>(&'a mut Ag);
 
 impl RxToken for AlmaJetonu {
     fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
@@ -273,7 +330,7 @@ impl<'a> TxToken for GondermeJetonu<'a> {
     }
 }
 
-impl Device for VirtioAg {
+impl Device for Ag {
     type RxToken<'a> = AlmaJetonu;
     type TxToken<'a> = GondermeJetonu<'a>;
 

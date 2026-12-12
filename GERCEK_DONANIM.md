@@ -17,12 +17,17 @@
 | Ekran | beklenen: çalışır | UEFI GOP çerçeve tamponu kullanılır. |
 | Zamanlayıcı kesmesi | **belirsiz** | PIC "sanal kablo" köprüsü QEMU'da çalışıyor. Birçok gerçek yonga setinde IOAPIC/APIC zamanlayıcısı gerekir. Çalışmazsa çekirdek `zamanlayıcı kesmesi gelmiyor` hata mesajıyla durur (sessizce takılmaz). |
 | Klavye | **kısmen** | Yalnızca PS/2 (çoğu dizüstünün dahili klavyesi). **USB klavye çalışmaz** (xHCI + HID sürücüsü yok). |
-| Ağ | **YOK** | Çekirdekte yalnızca `virtio-net` var (sanal makine kartı). Gerçek kartlar (Intel e1000e/I219, Realtek r8169...) için sürücü yazılmadı. **Wi-Fi ayrıca çok büyük iş** (firmware, WPA). Ağ olmadan Tor da çalışmaz. |
+| Ağ (Intel e1000 ailesi) | **sürücü var, gerçek donanımda DENENMEDİ** | `e1000.rs`: 82540EM, 82574L, 82577/78/79 (Fujitsu Lifebook E751'deki 82579LM), I217/I218. QEMU'nun taklit ettiği e1000 ve e1000e kartlarıyla uçtan uca sınandı (DHCP, imzalı uzlaşı, Tor). **Gerçek 82579LM için Linux'un yaptığı PHY/ULP/ME çözümleri YOK**; bağlantı hiç kurulmayabilir. Kurulmazsa açılışta "link YOK" uyarısı çıkar. |
+| Ağ (Realtek RTL8125, ör. HP OmniStudio) | **YOK** | Sürücü yazılmadı (taklit edilemediği için sınanamaz, belgeleri açık değil). |
+| Ağ (Wi-Fi) | **YOK, planlanmıyor** | Üretici yazılımı (firmware) ve WPA yığını gerekir; Intel BE200 için gerçekçi değil. |
 | Rastgelelik | beklenen: çalışır | Gerçek işlemcilerde RDRAND/RDSEED vardır. Yoksa çekirdek ağı hiç açmaz. |
-| Kapatma | eksik | ACPI kapatma ve kapanışta RAM silme yok; güç düğmesiyle kapatılır. RAM kendiliğinden boşalır ama bu bir "silme" garantisi değildir. |
+| Kapatma | var, gerçek donanımda DENENMEDİ | `kapat`: ACPI S5 (FADT PM1a_CNT + DSDT \_S5) ve öncesinde bilinen gizli verilerin silinmesi (QEMU'da RAM dökümüyle ölçüldü: işaret metni 0 kopya). `yenidenbaslat`: 8042 / ACPI sıfırlama. Gerçek üretici yazılımı farklı davranabilir. Silinmeyenler: çekirdek imajı, stack, sayfa tabloları, DMA tamponları. |
+| BIOS (eski tip) önyükleme | QEMU'da sınandı | `tanilama_imaji.sh` ve `calistir.sh` BIOS imajı üretir (Lifebook E751 gibi eski dizüstüler). Gerçek BIOS'ta USB'den açılış denenmedi. |
+| Tanılama imajı | hazır | `tanilama_imaji.sh`: gerçek makinede ne bulunduğunu (CPU, PCI, ACPI, kesme yolu) sayfa sayfa ekrana yazar; hiçbir şeyi ağa/diske yazmaz. |
 
-**Sonuç:** Şu an imajı USB'ye yazıp açarsan çekirdeği, kripto ve izolasyon sınamalarını ve kullanıcı modu çıktısını görürsün;
-fakat **ağ ve Tor gerçek donanımda çalışmaz**. Gerçek ağ için sıradaki iş bir USB-Ethernet veya yaygın bir PCIe kartı sürücüsüdür.
+**Sonuç:** Şu an imajı USB'ye yazıp açarsan çekirdeği, kabuğu ve (Intel e1000 ailesi kartlı bir makinede, şanslıysan) ağı
+görürsün. **Gerçek donanımda hiçbir parça denenmedi.** İlk adım olarak `tanilama_imaji.sh` imajını açıp raporu görmek
+doğru yoldur; hangi sürücünün gerektiği orada çıkar.
 
 ## Gerçek donanıma gitmeden önce QEMU/VM'de deneme
 

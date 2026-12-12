@@ -16,6 +16,11 @@ baglan                      Tor'a bağlan: otoriteleri doğrula, imzalı uzlaş�
 ip                          Tor üzerinden görünen IP adresin (check.torproject.org doğrular)
 getir www.eff.org           https sayfasını Tor üzerinden getir, metin olarak oku
 baglantilar / ac 5          sayfadaki numaralı bağlantıları listele / aç
+ara tor project             DuckDuckGo'da (JavaScript'siz) ara
+form / gonder 1 kedi        sayfadaki formları listele / doldurup gönder (GET ve POST)
+cerezler [sil]              RAM'deki oturum çerezleri
+tor                         durum + oturumun sabit giriş rölesi
+kapat / yenidenbaslat       bilinen gizli verileri RAM'den sil, sonra kapat / yeniden başlat
 ```
 
 Düzenleme: yön tuşları, Home/End, Tab (komut tamamlama), yukarı/aşağı ok (geçmiş), PgUp/PgDn (geri kaydırma).
@@ -44,7 +49,11 @@ Yanıt vermeyen röleler için zaman aşımı ve yeniden deneme vardır (devre b
 | T6 | Çıkış filtresi: yalnızca ARP, DHCP ve onaylı Tor rölesi TCP'si ağa çıkar | tamam (QEMU) |
 | T7 | Şartnamenin yeniden ölçümü | tamam: T7_RAPOR.md |
 | Kabuk | Türkçe Q klavye, kaydırmalı terminal (geçmiş, renkler), satır düzenleme, komutlar, HTML→metin sayfa görüntüleyici, yönlendirme, numaralı bağlantılar | tamam (QEMU; PS/2 klavye) |
-| Donanım | Tanılama imajı (`tanilama_imaji.sh`), tüm PCI veri yolları, ACPI raporu | tanılama hazır; gerçek donanımda DENENMEDİ, ağ kartı sürücüsü yok |
+| Donanım | Tanılama imajı (`tanilama_imaji.sh`), tüm PCI veri yolları, ACPI raporu | hazır; gerçek donanımda DENENMEDİ |
+| Ağ kartı | Intel e1000 ailesi sürücüsü (82540EM, 82574L, 82579LM, I217/I218); rastgele MAC | QEMU e1000/e1000e'de uçtan uca sınandı; gerçek donanımda DENENMEDİ (RTL8125, Wi-Fi, USB klavye: YOK) |
+| Güç | `kapat` (ACPI S5), `yenidenbaslat`; önce bilinen gizli verileri RAM'den siler | QEMU'da RAM dökümüyle ölçüldü; gerçek donanımda DENENMEDİ |
+| Web | `ara`, formlar (`form`/`gonder`, GET/POST), RAM'de çerezler, oturum boyunca sabit giriş rölesi | QEMU'da sınandı |
+| Derleme | Araç zinciri tarihe sabit, yol kırpma, tekrarlanabilir; `YAMA_TAKIBI.md`, `bagimlilik_kontrol.sh` | doğrulandı (aynı makine) |
 
 Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_DONANIM.md.
 
