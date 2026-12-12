@@ -10,7 +10,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, FrameBufferInfo, PixelFormat};
 use core::fmt;
-use crate::grafik::Tuval;
+use crate::grafik::{Kirli, Tuval};
 use noto_sans_mono_bitmap::{get_raster_width, FontWeight, RasterHeight};
 use spin::Mutex;
 
@@ -29,7 +29,13 @@ static mut EKRANDA: [u32; MAX_HUCRE] = [b' ' as u32; MAX_HUCRE];
 pub static EKRAN: Mutex<Option<Ekran>> = Mutex::new(None);
 
 pub struct Ekran {
-    tampon: &'static mut [u8],
+    /// Görünen çerçeve belleği.
+    fb: &'static mut [u8],
+    /// RAM'deki arka tampon (çift tamponlama); ayrılana kadar None ve çizim doğrudan `fb`ye gider.
+    arka: Option<&'static mut [u8]>,
+    kirli: Kirli,
+    /// > 0 iken ekrana kopyalama ertelenir (birkaç adımlı çizim tek seferde görünür).
+    erteleme: u32,
     bilgi: FrameBufferInfo,
     olcek: usize,
     hucre_g: usize, // hücre genişliği (piksel)
@@ -122,7 +128,10 @@ impl Ekran {
         let ekranda: &'static mut [u32] = &mut tum2[..sutun * satir];
         ekranda.fill(b' ' as u32);
         let mut e = Ekran {
-            tampon: fb.buffer_mut(),
+            fb: fb.buffer_mut(),
+            arka: None,
+            kirli: Kirli::BOS,
+            erteleme: 0,
             bilgi,
             olcek,
             hucre_g,
@@ -152,8 +161,61 @@ impl Ekran {
             fare_y: 0,
             fare_kayit: [0; 24 * 38],
         };
-        e.tampon.fill(0);
+        e.fb.fill(0);
         e
+    }
+
+    /// Çift tamponu açar. `arka` en az çerçeve belleği kadar olmalıdır.
+    pub fn arka_ayarla(&mut self, arka: &'static mut [u8]) {
+        if arka.len() < self.fb.len() {
+            return;
+        }
+        // yalnızca bir kez, açılışta: o anki görüntü kopyalanır
+        arka[..self.fb.len()].copy_from_slice(self.fb);
+        self.arka = Some(arka);
+        self.kirli = Kirli::BOS;
+    }
+
+    pub fn cerceve_boyu(&self) -> usize {
+        self.fb.len()
+    }
+
+    /// Ekrana kopyalamayı ertele; `bitir` ile eşleşmelidir.
+    pub fn basla(&mut self) {
+        self.erteleme += 1;
+    }
+
+    pub fn bitir(&mut self) {
+        self.erteleme = self.erteleme.saturating_sub(1);
+        self.sun();
+    }
+
+    /// `f` içindeki tüm çizimleri tek seferde gösterir.
+    pub fn topluca(&mut self, f: impl FnOnce(&mut Ekran)) {
+        self.basla();
+        f(self);
+        self.bitir();
+    }
+
+    /// Arka tamponda değişen alanı ekrana kopyalar.
+    fn sun(&mut self) {
+        if self.erteleme != 0 {
+            return;
+        }
+        let k = core::mem::replace(&mut self.kirli, Kirli::BOS);
+        let Some(arka) = self.arka.as_deref() else { return };
+        let (x1, y1) = (k.x1.min(self.bilgi.width), k.y1.min(self.bilgi.height));
+        if k.x0 >= x1 || k.y0 >= y1 {
+            return;
+        }
+        let bpp = self.bilgi.bytes_per_pixel;
+        for y in k.y0..y1 {
+            let a = (y * self.bilgi.stride + k.x0) * bpp;
+            let b = (y * self.bilgi.stride + x1) * bpp;
+            if b <= self.fb.len() {
+                self.fb[a..b].copy_from_slice(&arka[a..b]);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- bilgi / ayarlar
@@ -184,9 +246,16 @@ impl Ekran {
         self.fare_acik = false;
         self.fare_gorunur = false;
         self.cizim_kapali = false;
-        for b in self.tampon.iter_mut() {
+        for b in self.fb.iter_mut() {
             unsafe { core::ptr::write_volatile(b, 0) };
         }
+        if let Some(a) = self.arka.as_deref_mut() {
+            for b in a.iter_mut() {
+                unsafe { core::ptr::write_volatile(b, 0) };
+            }
+        }
+        self.kirli = Kirli::BOS;
+        self.erteleme = 0;
     }
 
     pub fn sabit_kip(&mut self) {
@@ -222,10 +291,12 @@ impl Ekran {
     }
 
     pub fn imlec_git(&mut self, c: usize, r: usize) {
+        self.basla();
         self.imlec_sil();
         self.cx = c.min(self.sutun - 1);
         self.cy = r.min(self.satir - 1);
         self.imlec_ciz();
+        self.bitir();
     }
 
     // ---------------------------------------------------------------- çizim
@@ -266,6 +337,11 @@ impl Ekran {
         let (gen, yuk) = (self.bilgi.width, self.bilgi.height);
         let mut satir_tamponu = [0u8; 160];
         let genislik_px = self.hucre_g.min(satir_tamponu.len() / 4);
+        self.kirli.ekle(x0, y0, genislik_px, self.hucre_y);
+        let hedef: &mut [u8] = match self.arka.as_deref_mut() {
+            Some(a) => a,
+            None => self.fb,
+        };
         for py in 0..self.hucre_y {
             if y0 + py >= yuk || x0 + genislik_px > gen {
                 break;
@@ -286,13 +362,13 @@ impl Ekran {
             let y = y0 + py;
             let ofs = (y * stride + x0) * bpp;
             let son = ofs + genislik_px * bpp;
-            if son > self.tampon.len() {
+            if son > hedef.len() {
                 continue;
             }
             let ortuler = &self.ortu[..self.ortu_sayisi];
             let kesisen = ortuler.iter().any(|&(ox, oy, og, oh)| y >= oy && y < oy + oh && x0 < ox + og && ox < x0 + genislik_px);
             if !kesisen {
-                self.tampon[ofs..son].copy_from_slice(&satir_tamponu[..genislik_px * bpp]);
+                hedef[ofs..son].copy_from_slice(&satir_tamponu[..genislik_px * bpp]);
                 continue;
             }
             for px in 0..genislik_px {
@@ -301,7 +377,7 @@ impl Ekran {
                     continue;
                 }
                 let h = ofs + px * bpp;
-                self.tampon[h..h + bpp].copy_from_slice(&satir_tamponu[px * bpp..px * bpp + bpp]);
+                hedef[h..h + bpp].copy_from_slice(&satir_tamponu[px * bpp..px * bpp + bpp]);
             }
         }
         if fare_kesisir {
@@ -313,7 +389,11 @@ impl Ekran {
 
     /// Çerçeve tamponuna doğrudan çizim için araç (fare imleci kaydı çağıranın sorumluluğundadır: `cizim` kullanın).
     pub fn tuval(&mut self) -> Tuval<'_> {
-        Tuval { tampon: &mut *self.tampon, bilgi: self.bilgi }
+        let tampon: &mut [u8] = match self.arka.as_deref_mut() {
+            Some(a) => a,
+            None => self.fb,
+        };
+        Tuval { tampon, bilgi: self.bilgi, kirli: &mut self.kirli }
     }
 
     pub fn ekran_boyutu(&self) -> (usize, usize) {
@@ -330,6 +410,7 @@ impl Ekran {
 
     /// Fare imlecini gizleyip `f` ile çizer, sonra imleci geri koyar.
     pub fn cizim<R>(&mut self, f: impl FnOnce(&mut Tuval<'_>, usize) -> R) -> R {
+        self.basla();
         self.fare_sil();
         let o = self.olcek;
         let r = {
@@ -337,6 +418,7 @@ impl Ekran {
             f(&mut t, o)
         };
         self.fare_ciz();
+        self.bitir();
         r
     }
 
@@ -382,8 +464,18 @@ impl Ekran {
         self.fare_acik = false;
         self.fare_gorunur = false;
         self.sabit = false;
-        self.tampon.fill(0);
+        self.erteleme = 0;
+        self.temizle_tampon();
         self.ekranda.fill(b' ' as u32);
+        self.sun();
+    }
+
+    fn temizle_tampon(&mut self) {
+        match self.arka.as_deref_mut() {
+            Some(a) => a.fill(0),
+            None => self.fb.fill(0),
+        }
+        self.kirli.ekle(0, 0, self.bilgi.width, self.bilgi.height);
     }
 
     pub fn ortu_ayarla(&mut self, dikdortgenler: &[(usize, usize, usize, usize)]) {
@@ -402,17 +494,21 @@ impl Ekran {
 
     /// Terminal hücrelerinin tamamını yeniden çizer (arka plan değiştiyse).
     pub fn hucreleri_yeniden_ciz(&mut self) {
+        self.basla();
         self.ekranda.fill(u32::MAX);
         self.imlec_acik = false;
         self.tum_ciz();
+        self.bitir();
     }
 
     pub fn fare_ac(&mut self, x: usize, y: usize) {
+        self.basla();
         self.fare_sil();
         self.fare_acik = true;
         self.fare_x = x;
         self.fare_y = y;
         self.fare_ciz();
+        self.bitir();
     }
 
     pub fn fare_konum(&self) -> (usize, usize) {
@@ -425,6 +521,12 @@ impl Ekran {
     }
 
     pub fn fare_tasi(&mut self, x: usize, y: usize) {
+        self.basla();
+        self.fare_tasi_ic(x, y);
+        self.bitir();
+    }
+
+    fn fare_tasi_ic(&mut self, x: usize, y: usize) {
         if !self.fare_acik {
             return;
         }
@@ -435,13 +537,23 @@ impl Ekran {
     }
 
     pub fn fare_ciz(&mut self) {
+        self.basla();
+        self.fare_ciz_ic();
+        self.bitir();
+    }
+
+    fn fare_ciz_ic(&mut self) {
         if !self.fare_acik || self.fare_gorunur {
             return;
         }
         let o = self.olcek;
         let (w, h) = (self.bilgi.width, self.bilgi.height);
         let (fx, fy) = (self.fare_x, self.fare_y);
-        let mut t = Tuval { tampon: &mut *self.tampon, bilgi: self.bilgi };
+        let tampon: &mut [u8] = match self.arka.as_deref_mut() {
+            Some(a) => a,
+            None => self.fb,
+        };
+        let mut t = Tuval { tampon, bilgi: self.bilgi, kirli: &mut self.kirli };
         for dy in 0..IMLEC_Y * o {
             let satir = IMLEC[dy / o].as_bytes();
             for dx in 0..IMLEC_G * o {
@@ -461,13 +573,23 @@ impl Ekran {
     }
 
     pub fn fare_sil(&mut self) {
+        self.basla();
+        self.fare_sil_ic();
+        self.bitir();
+    }
+
+    fn fare_sil_ic(&mut self) {
         if !self.fare_gorunur {
             return;
         }
         let o = self.olcek;
         let (w, h) = (self.bilgi.width, self.bilgi.height);
         let (fx, fy) = (self.fare_x, self.fare_y);
-        let mut t = Tuval { tampon: &mut *self.tampon, bilgi: self.bilgi };
+        let tampon: &mut [u8] = match self.arka.as_deref_mut() {
+            Some(a) => a,
+            None => self.fb,
+        };
+        let mut t = Tuval { tampon, bilgi: self.bilgi, kirli: &mut self.kirli };
         for dy in 0..IMLEC_Y * o {
             let satir = IMLEC[dy / o].as_bytes();
             for dx in 0..IMLEC_G * o {
@@ -530,6 +652,7 @@ impl Ekran {
 
     /// Ekranı siler, imleci başa alır.
     pub fn sil(&mut self) {
+        self.basla();
         self.dolu = false;
         self.kaydirma = 0;
         self.hucre.fill(b' ' as u32);
@@ -537,7 +660,7 @@ impl Ekran {
         self.cy = 0;
         if !self.masa {
             self.fare_gorunur = false;
-            self.tampon.fill(0);
+            self.temizle_tampon();
             self.ekranda.fill(b' ' as u32);
         } else {
             // masaüstü penceresi: yalnızca terminal alanı silinir
@@ -547,10 +670,17 @@ impl Ekran {
         self.imlec_acik = false;
         self.imlec_ciz();
         self.fare_ciz();
+        self.bitir();
     }
 
     /// Geri kaydırma: `delta` > 0 yukarı (eskiye) gider, < 0 aşağı (yeniye).
     pub fn kaydir(&mut self, delta: isize) {
+        self.basla();
+        self.kaydir_ic(delta);
+        self.bitir();
+    }
+
+    fn kaydir_ic(&mut self, delta: isize) {
         let en_fazla = self.gecmis.len();
         let yeni = (self.kaydirma as isize + delta).clamp(0, en_fazla as isize) as usize;
         if yeni != self.kaydirma {
@@ -629,6 +759,7 @@ impl Ekran {
 
 impl fmt::Write for Ekran {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.basla();
         if self.kaydirma != 0 {
             self.kaydirma = 0;
             self.tum_ciz();
@@ -638,6 +769,7 @@ impl fmt::Write for Ekran {
             self.karakter(c);
         }
         self.imlec_ciz();
+        self.bitir();
         Ok(())
     }
 }

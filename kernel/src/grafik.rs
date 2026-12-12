@@ -75,9 +75,31 @@ pub const GRI: u32 = 0x7fa595;
 pub const SARI: u32 = 0xf0c14b;
 pub const KIRMIZI: u32 = 0xe5604f;
 
+/// Değişen alanın sınır kutusu (x0, y0, x1, y1; x1/y1 hariç). Boşsa x0 >= x1.
+#[derive(Clone, Copy)]
+pub struct Kirli {
+    pub x0: usize,
+    pub y0: usize,
+    pub x1: usize,
+    pub y1: usize,
+}
+
+impl Kirli {
+    pub const BOS: Kirli = Kirli { x0: usize::MAX, y0: usize::MAX, x1: 0, y1: 0 };
+    #[inline]
+    pub fn ekle(&mut self, x: usize, y: usize, g: usize, h: usize) {
+        self.x0 = self.x0.min(x);
+        self.y0 = self.y0.min(y);
+        self.x1 = self.x1.max(x + g);
+        self.y1 = self.y1.max(y + h);
+    }
+}
+
 pub struct Tuval<'a> {
+    /// Çizim hedefi: çift tampon açıksa RAM'deki arka tampon, değilse doğrudan çerçeve belleği.
     pub tampon: &'a mut [u8],
     pub bilgi: FrameBufferInfo,
+    pub kirli: &'a mut Kirli,
 }
 
 #[inline]
@@ -121,6 +143,7 @@ impl<'a> Tuval<'a> {
         let o = (y * self.bilgi.stride + x) * bpp;
         if o + bpp <= self.tampon.len() {
             self.tampon[o..o + bpp].copy_from_slice(&v[..bpp]);
+            self.kirli.ekle(x, y, 1, 1);
         }
     }
 
@@ -151,6 +174,7 @@ impl<'a> Tuval<'a> {
         let bpp = self.bilgi.bytes_per_pixel.min(4);
         let v = self.piksel_bayt(c);
         let stride = self.bilgi.stride;
+        self.kirli.ekle(x, y, g, h);
         for yy in y..y + h {
             let ofs = (yy * stride + x) * bpp;
             let son = ofs + g * bpp;
@@ -313,6 +337,7 @@ impl<'a> Tuval<'a> {
         let g = g.min(ew.saturating_sub(x));
         let h = h.min(eh.saturating_sub(y));
         // kaynak sütun eşlemesi her satırda aynıdır: bir kez hesaplanır (4K ekranda piksel başına bölme çok yavaş olurdu)
+        self.kirli.ekle(x, y, g, h);
         let sutun_tablosu: Vec<usize> = (0..g).map(|i| (ofs_x + (((x + i) << 16) / olcek)).min(DUVAR_G - 1)).collect();
         for yy in y..y + h {
             let sy = (ofs_y + ((yy << 16) / olcek)).min(DUVAR_Y - 1);

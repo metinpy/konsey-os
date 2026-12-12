@@ -878,6 +878,7 @@ fn odak_guncelle(d: &Durum) {
 fn yenile(d: &Durum, acilan: Option<(usize, usize, usize, usize)>) {
     odak_guncelle(d);
     ekran_islem(|e| {
+        e.basla();
         if let Some((x, y, g, h)) = acilan {
             let golge = 8 * d.o;
             e.cizim(|t, _| t.duvar_kagidi(x, y, g + golge, h + golge));
@@ -887,18 +888,21 @@ fn yenile(d: &Durum, acilan: Option<(usize, usize, usize, usize)>) {
             panel_ciz(t, d);
             dock_ciz(t, d);
         });
+        e.bitir();
     });
 }
 
 /// Tüm masaüstünü sıfırdan çizer: duvar kâğıdı, panel, dock, pencereler.
 fn tum_ciz(d: &Durum) {
     ekran_islem(|e| {
+        e.basla();
         e.cizim(|t, _| {
             t.duvar_kagidi(0, 0, d.w, d.h);
             panel_ciz(t, d);
             dock_ciz(t, d);
         });
         yigin_ciz(d, e);
+        e.bitir();
     });
 }
 

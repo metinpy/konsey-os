@@ -318,6 +318,23 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     let usb_ozet = usb::baslat(&mut esleyici, &mut ayirici, ofset);
     yazdirln!("[bilgi] USB: {}", usb_ozet);
 
+    // ---- çift tampon: titremeyi ve yavaş çerçeve belleği okumalarını önler (ayrılamazsa doğrudan çizilir)
+    {
+        let boy = x86_64::instructions::interrupts::without_interrupts(|| ekran::EKRAN.lock().as_ref().map(|e| e.cerceve_boyu()).unwrap_or(0));
+        match ayirici.bitisik(boy.div_ceil(4096)).filter(|_| boy > 0) {
+            Some(p) => {
+                let arka: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut((ofset + p.as_u64()).as_mut_ptr::<u8>(), boy) };
+                x86_64::instructions::interrupts::without_interrupts(|| {
+                    if let Some(e) = ekran::EKRAN.lock().as_mut() {
+                        e.arka_ayarla(arka);
+                    }
+                });
+                seri_yazdirln!("[bilgi] çift tampon açık ({} KiB)", boy / 1024);
+            }
+            None => seri_yazdirln!("[uyarı] çift tampon için bellek yok; doğrudan çizilecek"),
+        }
+    }
+
     // ---- Kabuk: açılış günlüğü kaydedilir, ekran silinir, geri kaydırma açılır, kabuk başlar
     masaustu::ilerleme(97, "Masaüstü hazırlanıyor");
     let sorun = !kat_tamam || !guvenli_rastgelelik || !izolasyon_tamam;

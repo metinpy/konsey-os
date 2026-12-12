@@ -144,3 +144,8 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - ÖLÇÜLDÜ (QEMU, benzer profil: Haswell, RDSEED/SMAP yok, virtio-rng yok, 5 GB, 1920x1080, UEFI, PS/2, e1000e): açılış, masaüstü, klavye, fare, ağ, Tor bağlantısı ve `ip`.
 - Eklendi: Intel xHCI port yönlendirmesi (XUSB2PR); QEMU'da etkisiz, gerçek donanımda sınanmadı.
 - Rastgelelik bu makinede tek kaynağa (RDRAND) dayanır; RDSEED ve virtio-rng yoktur.
+
+## Güncelleme 12: çift tamponlama
+
+- Gerçek makinede ekran titremesi bildirildi. Neden: çizim doğrudan görünen belleğe, birkaç adımda yapılıyordu. Artık RAM'deki arka tampona çizilip yalnızca değişen alan kopyalanıyor. QEMU'da görüntü doğrulandı; titremenin gerçek makinede geçtiği HENÜZ doğrulanmadı.
+
