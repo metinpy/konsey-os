@@ -70,6 +70,6 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - Dock'taki **Tarayıcı** simgesiyle açılır. Önce **Bağlan** ile Tor'a bağlanın.
 - Üstteki kutuya adres (`torproject.org`) ya da arama sözcüğü yazıp Enter'a basın; arama DuckDuckGo ile yapılır.
 - Mavi bağlantılara tıklayın. **<** geri gider, yuvarlak ok sayfayı yeniler. Tekerlek, ok tuşları ve PgUp/PgDn kaydırır.
-- Sayfalar metin olarak gösterilir: stil ve JavaScript yoktur; resimler varsayılan olarak kapalıdır. Metin kutusuna tıklayıp yazın, Enter ya da yeşil düğme gönderir (onay kutusu ve açılır liste yoktur). Latin dışı yazılar (Kiril, Arap, Çince) "?" görünür.
+- Sayfalar metin olarak gösterilir: stil ve JavaScript yoktur; resimler varsayılan olarak kapalıdır. Metin kutusuna tıklayıp yazın, Enter ya da yeşil düğme gönderir (onay kutusu ve açılır liste yoktur). Kiril, Yunan ve Vietnamca görünür; Arapça, Gürcüce, Çince, Japonca, Korece "?" görünür.
 - Yeni bir siteye ilk giriş yeni Tor devresi kurduğu için birkaç saniye, bazen daha uzun sürer; aynı siteye sonraki istekler 10 dakika boyunca aynı devreyi kullanır ve hızlanır.
 - Adres kutusunun sağındaki **Resim** düğmesi resimleri açar (yeşil = açık). Yalnızca JPEG ve PNG, sayfa başına en çok 8 resim. Her resim ayrı bir istektir: üçüncü taraf sunucular isteğinizi görür (çerez gönderilmez). Emin değilseniz kapalı bırakın.

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, FrameBufferInfo, PixelFormat};
 use core::fmt;
 use crate::grafik::Tuval;
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
+use noto_sans_mono_bitmap::{get_raster_width, FontWeight, RasterHeight};
 use spin::Mutex;
 
 const YAZI_YUKSEKLIGI: RasterHeight = RasterHeight::Size16;
@@ -248,13 +248,13 @@ impl Ekran {
         }
         let ch = char::from_u32(deger & 0x00FF_FFFF).unwrap_or('?');
         let nit = ((deger >> 24) & 0x3F) as u8;
-        let raster = get_raster(ch, FontWeight::Regular, YAZI_YUKSEKLIGI).or_else(|| get_raster('?', FontWeight::Regular, YAZI_YUKSEKLIGI));
+        let raster = crate::grafik::harf(ch);
         let (x0, y0) = (self.ox + c * self.hucre_g, self.oy + r * self.hucre_y);
         let o = self.olcek;
         let gorsel_g = (self.hucre_g / o).min(24);
         let mut yog = [[0u8; 24]; 16];
         if let Some(rs) = raster {
-            for (dy, satir) in rs.rows().enumerate().take(16) {
+            for (dy, satir) in rs.iter().enumerate().take(16) {
                 for (dx, &v) in satir.iter().enumerate().take(24) {
                     yog[dy][dx] = v;
                 }

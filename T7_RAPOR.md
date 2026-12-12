@@ -121,3 +121,7 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Tarayıcıda isteğe bağlı (varsayılan KAPALI) JPEG/PNG. Yalnızca https ve Tor; çerez gönderilmez/kaydedilmez; sayfa başına 8 resim, resim başına 1 MB ve 1 milyon piksel; 1x1 izleme pikselleri indirilmez. QEMU'da torproject.org'da 8 resim görüntülendi.
 - Yeni bağımlılıklar (kullanıcı onayıyla crates.io'dan): zune-jpeg 0.5.15, zune-png 0.5.2, zune-core 0.5.4 ve bağımlılığı zune-inflate. Üçüncü taraf kod; denetlenmedi. Açılış fuzz'ında küçük iki tohumla sınanıyor (sığ). zune-png için derleyici "gelecekteki Rust sürümü reddedecek" uyarısı veriyor.
 - Bedeli: saldırı yüzeyi büyüdü (güvenilmeyen resim çekirdek içinde çözülüyor; çözücüde panik sistemi durdurur) ve resimleri açmak parmak izi/izlenme yüzeyini artırır. Resim sunucuları ayrı devre kullanır.
+
+## Güncelleme 8: ek harfler
+
+- Yunan, Kiril, Vietnamca ve yaygın noktalama için 676 harf (`kernel/varlik/ek_yazi.bin`), `ek_yazi_uret.py` ile kurulu Noto Sans Mono yazı tipinden üretildi (SIL Open Font License). QEMU'da torproject.org dil listesinde görüldü.

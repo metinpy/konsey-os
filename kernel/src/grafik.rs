@@ -12,6 +12,57 @@ pub static DUVAR: &[u8] = include_bytes!("../varlik/duvar_1280x720.rgb");
 pub const DUVAR_G: usize = 1280;
 pub const DUVAR_Y: usize = 720;
 
+/// Noto Sans Mono'dan üretilen ek harfler (Yunan, Kiril, Vietnamca, noktalama): `ek_yazi_uret.py`.
+static EK_YAZI: &[u8] = include_bytes!("../varlik/ek_yazi.bin");
+
+/// 7x16 gri harf bit eşlemi.
+pub type Harf = [[u8; 7]; 16];
+
+fn ek_harf(c: char) -> Option<Harf> {
+    let u32_oku = |i: usize| EK_YAZI.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let n = u32_oku(0)? as usize;
+    let (mut a, mut b) = (0usize, n);
+    while a < b {
+        let o = (a + b) / 2;
+        let kod = u32_oku(4 + 4 * o)?;
+        if kod == c as u32 {
+            let v = EK_YAZI.get(4 + 4 * n + 112 * o..4 + 4 * n + 112 * (o + 1))?;
+            let mut h = [[0u8; 7]; 16];
+            for (satir, parca) in h.iter_mut().zip(v.chunks_exact(7)) {
+                satir.copy_from_slice(parca);
+            }
+            return Some(h);
+        }
+        if kod < c as u32 {
+            a = o + 1;
+        } else {
+            b = o;
+        }
+    }
+    None
+}
+
+/// Harfin bit eşlemi: ana yazı tipi, yoksa ek harfler, yoksa yakın karşılığı ya da "?".
+pub fn harf(c: char) -> Option<Harf> {
+    let ana = |c: char| {
+        get_raster(c, FontWeight::Regular, RasterHeight::Size16).map(|r| {
+            let mut h = [[0u8; 7]; 16];
+            for (hedef, kaynak) in h.iter_mut().zip(r.rows().enumerate().map(|(_, s)| s)) {
+                for (x, v) in hedef.iter_mut().zip(kaynak.iter()) {
+                    *x = *v;
+                }
+            }
+            h
+        })
+    };
+    ana(c).or_else(|| ek_harf(c)).or_else(|| {
+        ana(match c {
+            '\u{00A0}' | '\u{2000}'..='\u{200A}' => ' ',
+            _ => '?',
+        })
+    })
+}
+
 /// KonseyOS yeşil paleti.
 pub const YESIL: u32 = 0x2fd99a;
 pub const YESIL_KOYU: u32 = 0x139164;
@@ -289,23 +340,8 @@ impl<'a> Tuval<'a> {
         let hg = get_raster_width(FontWeight::Regular, RasterHeight::Size16);
         let mut cx = x;
         for ch in metin.chars() {
-            let ch = if get_raster(ch, FontWeight::Regular, RasterHeight::Size16).is_some() {
-                ch
-            } else {
-                // yazı tipinde olmayan yaygın işaretlerin tek karakterlik karşılığı
-                match ch {
-                    '\u{2010}'..='\u{2015}' => '-',
-                    '\u{2018}' | '\u{2019}' => '\'',
-                    '\u{201C}' | '\u{201D}' => '"',
-                    '\u{2022}' => '*',
-                    '\u{2026}' => '.',
-                    '\u{00A0}' | '\u{2000}'..='\u{200A}' => ' ',
-                    _ => '?',
-                }
-            };
-            let r = get_raster(ch, FontWeight::Regular, RasterHeight::Size16).or_else(|| get_raster('?', FontWeight::Regular, RasterHeight::Size16));
-            if let Some(r) = r {
-                for (dy, satir) in r.rows().enumerate() {
+            if let Some(r) = harf(ch) {
+                for (dy, satir) in r.iter().enumerate() {
                     for (dx, &v) in satir.iter().enumerate() {
                         if v < 24 {
                             continue;
