@@ -231,6 +231,10 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
 
     // ---- Aşama 4b: kullanıcı modu (ring 3), süreçler, sistem çağrıları, izolasyon sınamaları
     kullanici::baslat();
+    {
+        let (nx, smep, smap) = kullanici::korumalar();
+        yazdirln!("[{}] CPU korumaları (geri okundu): NX={} SMEP={} SMAP={}", if nx { "tamam" } else { "UYARI" }, nx, smep, smap);
+    }
     yazdirln!();
     yazdirln!("Kullanıcı modu (ring 3) sınamaları:");
     let sinamalar: [(&str, &[u8], u64); 8] = [

@@ -11,14 +11,15 @@
 //!
 //! SINIRLAR (dürüst): tek süreç, işbirlikçi; zamanlayıcı yok. Çekirdek eşlemeleri kullanıcı tablolarında da
 //! bulunur ve KPTI (Meltdown önlemi) YOKTUR: Meltdown'a açık işlemcilerde bu izolasyon yan kanalla delinebilir.
-//! SMEP/SMAP etkinleştirilmedi. Gerçek donanımda denenmedi.
+//! NX/SMEP/SMAP CPU destekliyorsa açılır (KPTI yok). Gerçek donanımda denenmedi.
 use crate::bellek::KareAyirici;
 use crate::{gdt, gorev, rng, seri_yazdirln, yazdirln};
 use alloc::vec::Vec;
 use core::arch::global_asm;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-use x86_64::registers::control::{Cr3, Cr3Flags, Efer, EferFlags};
+use core::sync::atomic::{AtomicBool, Ordering};
+use x86_64::registers::control::{Cr3, Cr3Flags, Cr4, Cr4Flags, Efer, EferFlags};
 use x86_64::registers::model_specific::{LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
 use x86_64::structures::paging::mapper::MapToError;
@@ -145,8 +146,63 @@ unsafe impl Send for Aktif {}
 static AKTIF: Mutex<Option<Aktif>> = Mutex::new(None);
 static CEKIRDEK_CR3: Mutex<Option<PhysFrame>> = Mutex::new(None);
 
+static SMAP_ACIK: AtomicBool = AtomicBool::new(false);
+static SMEP_ACIK: AtomicBool = AtomicBool::new(false);
+
+/// (NX, SMEP, SMAP) durumu: gerçekten açık olanlar (CR4/EFER geri okunarak).
+pub fn korumalar() -> (bool, bool, bool) {
+    (
+        Efer::read().contains(EferFlags::NO_EXECUTE_ENABLE),
+        Cr4::read().contains(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION),
+        Cr4::read().contains(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION),
+    )
+}
+
+/// CPU'nun desteklediği sertleştirmeleri açar: NX (EFER.NXE), SMEP (çekirdek, kullanıcı sayfasından kod ÇALIŞTIRAMAZ),
+/// SMAP (çekirdek, `stac`/`clac` ile açıkça izin vermedikçe kullanıcı belleğine ERİŞEMEZ).
+fn sertlestir() {
+    let l7 = unsafe { core::arch::x86_64::__cpuid_count(7, 0) };
+    unsafe {
+        Efer::update(|f| f.insert(EferFlags::NO_EXECUTE_ENABLE));
+        if l7.ebx >> 7 & 1 == 1 {
+            Cr4::update(|f| f.insert(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION));
+            SMEP_ACIK.store(true, Ordering::SeqCst);
+        }
+        if l7.ebx >> 20 & 1 == 1 {
+            Cr4::update(|f| f.insert(Cr4Flags::SUPERVISOR_MODE_ACCESS_PREVENTION));
+            SMAP_ACIK.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Kullanıcı belleğinden çekirdek tamponuna kopyalar (SMAP açıksa yalnızca bu pencerede AC bayrağı açılır).
+/// Güvenlik: çağıran, aralığı `kullanici_araligi_gecerli` ile doğrulamış olmalıdır.
+unsafe fn kullanicidan_kopyala(kaynak: u64, hedef: &mut [u8]) {
+    let smap = SMAP_ACIK.load(Ordering::Relaxed);
+    if smap {
+        core::arch::asm!("stac", options(nomem, nostack));
+    }
+    core::ptr::copy_nonoverlapping(kaynak as *const u8, hedef.as_mut_ptr(), hedef.len());
+    if smap {
+        core::arch::asm!("clac", options(nomem, nostack));
+    }
+}
+
+/// Çekirdek tamponundan kullanıcı belleğine kopyalar (bkz. `kullanicidan_kopyala`).
+unsafe fn kullaniciya_kopyala(kaynak: &[u8], hedef: u64) {
+    let smap = SMAP_ACIK.load(Ordering::Relaxed);
+    if smap {
+        core::arch::asm!("stac", options(nomem, nostack));
+    }
+    core::ptr::copy_nonoverlapping(kaynak.as_ptr(), hedef as *mut u8, kaynak.len());
+    if smap {
+        core::arch::asm!("clac", options(nomem, nostack));
+    }
+}
+
 /// SYSCALL/SYSRET'i etkinleştirir. Çekirdek L4 tablosunu hatırlar.
 pub fn baslat() {
+    sertlestir();
     let s = gdt::secimler();
     unsafe {
         Efer::update(|f| f.insert(EferFlags::SYSTEM_CALL_EXTENSIONS));
@@ -395,8 +451,9 @@ extern "C" fn sistem_cagrisi(no: u64, a1: u64, a2: u64, _a3: u64, _a4: u64, _a5:
             if a2 > 4096 || !kullanici_araligi_gecerli(a1, a2, false) {
                 return HATA;
             }
-            let bayt = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
-            crate::yazdir!("{}", alloc::string::String::from_utf8_lossy(bayt));
+            let mut bayt = alloc::vec![0u8; a2 as usize];
+            unsafe { kullanicidan_kopyala(a1, &mut bayt) };
+            crate::yazdir!("{}", alloc::string::String::from_utf8_lossy(&bayt));
             a2
         }
         SYS_UYKU_MS => {
@@ -415,7 +472,7 @@ extern "C" fn sistem_cagrisi(no: u64, a1: u64, a2: u64, _a3: u64, _a4: u64, _a5:
             }
             let mut gecici = [0u8; 256];
             rng::doldur(&mut gecici[..a2 as usize]);
-            unsafe { core::ptr::copy_nonoverlapping(gecici.as_ptr(), a1 as *mut u8, a2 as usize) };
+            unsafe { kullaniciya_kopyala(&gecici[..a2 as usize], a1) };
             gecici.fill(0);
             0
         }
