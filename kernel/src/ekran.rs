@@ -19,6 +19,7 @@ const SATIR_ARASI: usize = 3;
 const KENAR: usize = 12;
 const MAX_HUCRE: usize = 65_536;
 const MAX_GECMIS: usize = 2000;
+pub const EN_COK_ORTU: usize = 16;
 
 /// Hücre: bit 24..31 nitelik, bit 0..23 karakter.
 static mut HUCRELER: [u32; MAX_HUCRE] = [b' ' as u32; MAX_HUCRE];
@@ -53,6 +54,9 @@ pub struct Ekran {
     /// Açılış ekranı sırasında hücre çizimi kapalıdır (metin yine ızgaraya yazılır, ekrana çizilmez).
     cizim_kapali: bool,
     masa: bool,
+    /// Terminalin ÜSTÜNDEKİ pencereler (x, y, g, h): hücre çizimi bu piksellere dokunmaz.
+    ortu: [(usize, usize, usize, usize); EN_COK_ORTU],
+    ortu_sayisi: usize,
     fare_acik: bool,
     fare_gorunur: bool,
     fare_x: usize,
@@ -140,6 +144,8 @@ impl Ekran {
             oy: KENAR,
             cizim_kapali: false,
             masa: false,
+            ortu: [(0, 0, 0, 0); EN_COK_ORTU],
+            ortu_sayisi: 0,
             fare_acik: false,
             fare_gorunur: false,
             fare_x: 0,
@@ -174,6 +180,7 @@ impl Ekran {
         self.ox = KENAR;
         self.oy = KENAR;
         self.masa = false;
+        self.ortu_sayisi = 0;
         self.fare_acik = false;
         self.fare_gorunur = false;
         self.cizim_kapali = false;
@@ -276,10 +283,25 @@ impl Ekran {
                 };
                 satir_tamponu[px * bpp..px * bpp + bpp].copy_from_slice(&degerler[..bpp]);
             }
-            let ofs = ((y0 + py) * stride + x0) * bpp;
+            let y = y0 + py;
+            let ofs = (y * stride + x0) * bpp;
             let son = ofs + genislik_px * bpp;
-            if son <= self.tampon.len() {
+            if son > self.tampon.len() {
+                continue;
+            }
+            let ortuler = &self.ortu[..self.ortu_sayisi];
+            let kesisen = ortuler.iter().any(|&(ox, oy, og, oh)| y >= oy && y < oy + oh && x0 < ox + og && ox < x0 + genislik_px);
+            if !kesisen {
                 self.tampon[ofs..son].copy_from_slice(&satir_tamponu[..genislik_px * bpp]);
+                continue;
+            }
+            for px in 0..genislik_px {
+                let x = x0 + px;
+                if ortuler.iter().any(|&(ox, oy, og, oh)| x >= ox && x < ox + og && y >= oy && y < oy + oh) {
+                    continue;
+                }
+                let h = ofs + px * bpp;
+                self.tampon[h..h + bpp].copy_from_slice(&satir_tamponu[px * bpp..px * bpp + bpp]);
             }
         }
         if fare_kesisir {
@@ -355,12 +377,18 @@ impl Ekran {
         let satir = (h.saturating_sub(2 * KENAR) / self.hucre_y).max(1);
         self.pencere_ayarla(KENAR, KENAR, sutun, satir);
         self.masa = false;
+        self.ortu_sayisi = 0;
         self.cizim_kapali = false;
         self.fare_acik = false;
         self.fare_gorunur = false;
         self.sabit = false;
         self.tampon.fill(0);
         self.ekranda.fill(b' ' as u32);
+    }
+
+    pub fn ortu_ayarla(&mut self, dikdortgenler: &[(usize, usize, usize, usize)]) {
+        self.ortu_sayisi = dikdortgenler.len().min(EN_COK_ORTU);
+        self.ortu[..self.ortu_sayisi].copy_from_slice(&dikdortgenler[..self.ortu_sayisi]);
     }
 
     pub fn pencere_konumu(&self) -> (usize, usize) {

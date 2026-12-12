@@ -20,6 +20,32 @@ const KOMUTLAR: &[&str] = &[
     "baglantilar", "ara", "form", "gonder", "cerezler", "sinama", "filtre", "yenidenbaslat", "kapat",
 ];
 
+/// Komut adı ve açıklaması (`yardim` komutu ve Yardım penceresi aynı listeyi kullanır).
+pub const YARDIM: [(&str, &str); 22] = [
+            ("yardim", "bu liste"),
+            ("temizle", "ekranı siler"),
+            ("surum", "sürüm ve özellikler"),
+            ("bellek", "çekirdek yığını kullanımı"),
+            ("zaman", "donanım saati ve güvenilir saat"),
+            ("ag", "ağ adresi, MAC, çıkış filtresi sayaçları"),
+            ("pci", "PCI aygıtları"),
+            ("acilis", "açılış denetimi günlüğü (kripto sınamaları vb.)"),
+            ("baglan", "Tor'a bağlan: dizin otoritelerini ve imzalı uzlaşıyı doğrula (~1 dk)"),
+            ("tor", "Tor durumu"),
+            ("ip", "Tor üzerinden görünen IP adresiniz (ve gerçekten Tor mu)"),
+            ("getir <adres>", "https sayfasını Tor üzerinden getir, metin olarak göster"),
+            ("ac <n>", "son sayfadaki n numaralı bağlantıyı aç"),
+            ("baglantilar", "son sayfanın bağlantıları"),
+            ("ara <metin>", "DuckDuckGo ile (JavaScript'siz) Tor üzerinden ara"),
+            ("form", "son sayfadaki formları listele"),
+            ("gonder <n> <metin>", "formu doldur ve gönder (GET/POST); ad=değer;ad2=değer2 de olur"),
+            ("cerezler [sil]", "RAM'deki oturum çerezleri (yeniden başlatınca silinir)"),
+            ("sinama", "HTTPS sertifika doğrulama sınamaları (~3 dk)"),
+            ("filtre", "çıkış filtresi sızıntı sınaması"),
+            ("yenidenbaslat", "gizli verileri sil, yeniden başlat"),
+            ("kapat", "gizli verileri sil, ACPI ile kapat"),
+];
+
 fn ekran_islem<R>(f: impl FnOnce(&mut ekran::Ekran) -> R) -> Option<R> {
     x86_64::instructions::interrupts::without_interrupts(|| ekran::EKRAN.lock().as_mut().map(f))
 }
@@ -295,30 +321,7 @@ impl Kabuk {
 
     fn yardim() {
         yazdirln!("\x01Komutlar\x02 (Tab tamamlar, yukarı/aşağı ok geçmiş, PgUp/PgDn geri kaydırır):");
-        for (k, a) in [
-            ("yardim", "bu liste"),
-            ("temizle", "ekranı siler"),
-            ("surum", "sürüm ve özellikler"),
-            ("bellek", "çekirdek yığını kullanımı"),
-            ("zaman", "donanım saati ve güvenilir saat"),
-            ("ag", "ağ adresi, MAC, çıkış filtresi sayaçları"),
-            ("pci", "PCI aygıtları"),
-            ("acilis", "açılış denetimi günlüğü (kripto sınamaları vb.)"),
-            ("baglan", "Tor'a bağlan: dizin otoritelerini ve imzalı uzlaşıyı doğrula (~1 dk)"),
-            ("tor", "Tor durumu"),
-            ("ip", "Tor üzerinden görünen IP adresiniz (ve gerçekten Tor mu)"),
-            ("getir <adres>", "https sayfasını Tor üzerinden getir, metin olarak göster"),
-            ("ac <n>", "son sayfadaki n numaralı bağlantıyı aç"),
-            ("baglantilar", "son sayfanın bağlantıları"),
-            ("ara <metin>", "DuckDuckGo ile (JavaScript'siz) Tor üzerinden ara"),
-            ("form", "son sayfadaki formları listele"),
-            ("gonder <n> <metin>", "formu doldur ve gönder (GET/POST); ad=değer;ad2=değer2 de olur"),
-            ("cerezler [sil]", "RAM'deki oturum çerezleri (yeniden başlatınca silinir)"),
-            ("sinama", "HTTPS sertifika doğrulama sınamaları (~3 dk)"),
-            ("filtre", "çıkış filtresi sızıntı sınaması"),
-            ("yenidenbaslat", "gizli verileri sil, yeniden başlat"),
-            ("kapat", "gizli verileri sil, ACPI ile kapat"),
-        ] {
+        for (k, a) in YARDIM {
             yazdirln!("  \x01{:<14}\x02 {}", k, a);
         }
         yazdirln!("Sayfa görüntüleyicide: boşluk/PgDn ileri, b/PgUp geri, ok tuşları satır, g/G baş/son, q çık.");
