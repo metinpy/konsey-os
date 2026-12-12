@@ -1,0 +1,59 @@
+# KonseyOS: yarın deneme kılavuzu
+
+Bu bir **araştırma çekirdeği**dir. Denetlenmedi, gerçek donanımda hiç denenmedi, bugüne kadar yalnızca sanal makinede (QEMU) çalıştırıldı.
+Gerçek anonimlik gerektiren bir iş için KULLANMA. Amaç: yarın gerçek makinelerde ne çalışıyor, ne çalışmıyor görmek.
+
+## Hangi imaj, hangi makine
+
+| Makine | İmaj | Beklenti |
+|--------|------|----------|
+| Fujitsu Lifebook E751 (eski BIOS, PS/2 klavye, Intel 82579LM ağ) | `konseyos-gui-bios.img` | En iyi aday: ekran, klavye, touchpad (PS/2 ise) ve ağ kartı için sürücü var. Ağın çalışması garanti DEĞİL. |
+| HP OmniStudio X (UEFI, Core Ultra, Realtek 2.5GbE) | `konseyos-gui-uefi.img` | Ekran ve USB klavye/fare denenir. **Realtek ağ kartı ve Wi-Fi için sürücü YOK: bu makinede ağ/Tor çalışmaz.** |
+
+Önce bir de tanılama imajını (`konseyos-tanilama-*.img`, daha önce gönderilmişti) çalıştırmak istersen: makinede ne olduğunu sayfa sayfa yazar.
+
+## USB belleğe yazma (sen yap; ben yazmıyorum)
+
+1. USB belleğin içindekiler silinecek. Önemli bir şey varsa yedekle.
+2. **Rufus** aç, aygıt olarak USB belleği seç (dahili diski DEĞİL), "Önyükleme seçimi" için imajı seç, yazma kipi olarak **DD Görüntüsü**.
+   Alternatif: **balenaEtcher**.
+3. Bitince bellek Windows'ta bozuk/okunamaz görünebilir; normaldir, çıkar.
+
+## Açma
+
+- Lifebook: bilgisayarı aç, **F12** ile önyükleme menüsü, USB belleği seç. BIOS'ta "USB'den önyükleme" kapalıysa F2 ile aç.
+- HP: **F9** (ya da Esc/F10) ile önyükleme menüsü, **UEFI: <bellek adı>**. **Secure Boot KAPALI** olmalı (imaj imzasız).
+
+## İlk 5 dakikada ne görmelisin
+
+1. Siyah/yeşil **açılış ekranı**: KonseyOS logosu ve ilerleme çubuğu (~birkaç saniye). Çubuk bir adımda uzun süre takılırsa o adımın adını yaz/fotoğrafla.
+2. **Masaüstü**: üstte panel (logo, Tor/ağ/saat), ortada kabuk penceresi, altta düğmeler.
+   Açılış sınamalarından biri başarısız olursa masaüstü AÇILMAZ; açılış günlüğü metin olarak ekrana basılır (fotoğrafla).
+3. Fare çalışıyorsa bir ok görünür. **Sistem** düğmesine tıkla: CPU korumaları, USB, ağ kartı, PHY durumu yazılıdır. Bu pencereyi **fotoğrafla**.
+4. Klavye: kabukta `yardim` yaz. Türkçe Q düzeni: ı, ğ, ü, ş, ö, ç tuşları kendi yerinde.
+5. Ağ olan makinede (Lifebook): **Bağlan** düğmesi (ya da `baglan` yaz), ~1-2 dk bekle, panelde "Tor: bağlı" olmalı. Sonra **IP'm**: "Tor ağı: evet" görmelisin.
+   Ağ yoksa panelde "Ağ: kablo yok" yazar; `ag` komutu STATUS/PHY satırlarını verir. **O iki satırı fotoğrafla.**
+
+Pencereyi başlık çubuğundan sürükleyerek taşıyabilirsin. Tekerlek (varsa) geri kaydırır; PgUp/PgDn de kaydırır.
+
+## Kapatma
+
+**Kapat** düğmesi → onay → "Evet". Bilinen gizli veriler (yığın, anahtarlar, ekran, tuş tamponu) silinir ve cihaz kapanır.
+Kapanmazsa güç düğmesine basılı tut. USB belleği ancak kapandıktan sonra çıkar.
+
+## Bilinen eksikler (beklenen, hata sayma)
+
+- Wi-Fi ve Realtek ağ kartı sürücüsü yok. İnternet için kablolu Intel (e1000 ailesi) gerekir.
+- USB hub arkasındaki klavye/fare ve sonradan takılan USB cihazlar çalışmaz (cihazlar açılışta takılı olmalı).
+- Tarayıcı yok: yalnızca metin sayfa görüntüleyici (`getir`, `ara`). JavaScript, CSS, resim yok (bilinçli).
+- Tek pencere; yeniden boyutlandırma yok. Çizim işlemci ile yapılır (GPU yok), 4K'da yavaş olabilir.
+- Açılışlar arası kalıcı hiçbir şey yok (bilinçli: ağ/kimlik izi bırakmaz).
+
+## Bir şey ters giderse bana ne göndermelisin
+
+1. Ekranda ne varsa **fotoğraf** (özellikle metin kipine düştüyse tamamı; sayfa sayfa ise her sayfa).
+2. Makinenin modeli ve hangi imajı kullandığın.
+3. Mümkünse `acilis` komutunun çıktısı ve Sistem penceresi (ağ/USB satırları).
+4. Hiçbir şey açılmadıysa: üretici logosundan sonra ne olduğu (siyah ekran mı, yeniden başlama mı, hata yazısı mı).
+
+Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğraflar sürücü düzeltmesi için gereken tek veridir.

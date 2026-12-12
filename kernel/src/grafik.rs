@@ -2,6 +2,7 @@
 //! (SVG'den `varlik_uret.sh` ile üretilir) ve duvar kâğıdı. Çerçeve belleğini OKUMAMAYA çalışır (gerçek donanımda yavaştır);
 //! tek istisna yarı saydam logonun alttaki pikselle karıştırılması ve fare imlecinin altını saklamasıdır (küçük alanlar).
 use bootloader_api::info::{FrameBufferInfo, PixelFormat};
+use alloc::vec::Vec;
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 pub static LOGO_256: &[u8] = include_bytes!("../varlik/logo_256.rgba");
@@ -192,7 +193,8 @@ impl<'a> Tuval<'a> {
         let bicim = self.bilgi.pixel_format;
         let g = g.min(ew.saturating_sub(x));
         let h = h.min(eh.saturating_sub(y));
-        // kaynak sütun eşlemesi her satır için aynı: satır başına hesaplamamak için küçük tablo yok, doğrudan hesaplanır
+        // kaynak sütun eşlemesi her satırda aynıdır: bir kez hesaplanır (4K ekranda piksel başına bölme çok yavaş olurdu)
+        let sutun_tablosu: Vec<usize> = (0..g).map(|i| (ofs_x + (((x + i) << 16) / olcek)).min(DUVAR_G - 1)).collect();
         for yy in y..y + h {
             let sy = (ofs_y + ((yy << 16) / olcek)).min(DUVAR_Y - 1);
             let satir = &DUVAR[sy * DUVAR_G * 3..(sy + 1) * DUVAR_G * 3];
@@ -202,7 +204,7 @@ impl<'a> Tuval<'a> {
             }
             let hedef = &mut self.tampon[ofs..ofs + g * bpp];
             for (i, p) in hedef.chunks_exact_mut(bpp).enumerate() {
-                let sx = (ofs_x + (((x + i) << 16) / olcek)).min(DUVAR_G - 1);
+                let sx = sutun_tablosu[i];
                 let (r, gr, b) = (satir[sx * 3], satir[sx * 3 + 1], satir[sx * 3 + 2]);
                 let v: [u8; 4] = match bicim {
                     PixelFormat::Rgb => [r, gr, b, 0],

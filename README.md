@@ -36,7 +36,7 @@ Yanıt vermeyen röleler için zaman aşımı ve yeniden deneme vardır (devre b
 | 2 | GDT/TSS, IDT, istisnalar, 100 Hz zamanlayıcı, klavye (ABD düzeni) | tamam |
 | 3 | Sayfa tablosu, kare ayırıcı, 32 MiB yığın, serbest bırakılan belleği sıfırlayan ayırıcı | tamam |
 | 4a | Async görev yürütücüsü, async TCP arayüzü | tamam |
-| 4b | Kullanıcı modu (ring 3), süreç başına adres uzayı, SYSCALL/SYSRET, ELF yükleyici (W^X); 7 saldırı testi | tamam (QEMU; KPTI/SMEP/SMAP yok) |
+| 4b | Kullanıcı modu (ring 3), süreç başına adres uzayı, SYSCALL/SYSRET, ELF yükleyici (W^X); 7 saldırı testi | tamam (QEMU); NX/SMEP/SMAP açık (geri okunarak doğrulanır), KPTI yok |
 | 5 | PCI, virtio-net (rastgele MAC), TCP/IP (smoltcp: DHCP, ARP, TCP) | tamam (QEMU) |
 | USB | UEFI imajı, PIC/APIC köprüsü; eksikler: GERCEK_DONANIM.md | QEMU'da tamam, gerçek donanımda denenmedi |
 | T0 | Rastgelelik (RDSEED/RDRAND + virtio-rng, DRBG) + 12 bilinen-cevap sınaması; geçmezse ağ açılmaz | tamam (QEMU) |
@@ -48,12 +48,15 @@ Yanıt vermeyen röleler için zaman aşımı ve yeniden deneme vardır (devre b
 | HTTPS | Tor akışı üzerinde web kipi TLS: Mozilla kökleriyle zincir, ad ve süre doğrulaması; güvenilir saat imzalı uzlaşıdan | tamam (QEMU): check.torproject.org `IsTor:true`; yanlış ad / süresi dolmuş / bilinmeyen yayıncı 3/3 reddedildi |
 | T6 | Çıkış filtresi: yalnızca ARP, DHCP ve onaylı Tor rölesi TCP'si ağa çıkar | tamam (QEMU) |
 | T7 | Şartnamenin yeniden ölçümü | tamam: T7_RAPOR.md |
-| Kabuk | Türkçe Q klavye, kaydırmalı terminal (geçmiş, renkler), satır düzenleme, komutlar, HTML→metin sayfa görüntüleyici, yönlendirme, numaralı bağlantılar | tamam (QEMU; PS/2 klavye) |
+| Kabuk | Türkçe Q klavye, kaydırmalı terminal (geçmiş, renkler), satır düzenleme, komutlar, HTML→metin sayfa görüntüleyici, yönlendirme, numaralı bağlantılar | tamam (QEMU; PS/2 ve USB klavye) |
 | Donanım | Tanılama imajı (`tanilama_imaji.sh`), tüm PCI veri yolları, ACPI raporu | hazır; gerçek donanımda DENENMEDİ |
-| Ağ kartı | Intel e1000 ailesi sürücüsü (82540EM, 82574L, 82579LM, I217/I218); rastgele MAC | QEMU e1000/e1000e'de uçtan uca sınandı; gerçek donanımda DENENMEDİ (RTL8125, Wi-Fi, USB klavye: YOK) |
+| Ağ kartı | Intel e1000 ailesi sürücüsü (82540EM, 82574L, 82579LM, I217/I218); rastgele MAC | QEMU e1000/e1000e'de uçtan uca sınandı; gerçek donanımda DENENMEDİ (RTL8125, Wi-Fi: YOK). Bağlantı yoksa PHY uyandırılır; `ag` komutu STATUS/PHY tanılaması yazar |
 | Güç | `kapat` (ACPI S5), `yenidenbaslat`; önce bilinen gizli verileri RAM'den siler | QEMU'da RAM dökümüyle ölçüldü; gerçek donanımda DENENMEDİ |
 | Web | `ara`, formlar (`form`/`gonder`, GET/POST), RAM'de çerezler, oturum boyunca sabit giriş rölesi | QEMU'da sınandı |
 | TLS parmak izi | Tor röle bağlantısı için özel TLS 1.3 istemcisi: gerçek Tor 0.4.9'un ClientHello'su birebir taklit (JA3 aynı, X25519MLKEM768 dahil) | ölçüldü (QEMU, gerçek ağ); yalnızca ilk uçuş karşılaştırıldı |
+| Arayüz | Açılış ekranı (KonseyOS logosu), masaüstü: üst panel (Tor/ağ/saat), alt dock (Bağlan, IP'm, Ara, Sayfa, Sistem, Yardım, Temizle, Yeniden, Kapat), başlığından sürüklenen kabuk penceresi, Sistem/Hakkında/Kapat pencereleri; PS/2 fare | tamam (QEMU); gerçek donanımda DENENMEDİ; tek pencere, GPU yok |
+| USB girişi | xHCI sürücüsü: HID boot klavye ve fare (Türkçe Q, otomatik tekrar) | QEMU'da PS/2 kapalıyken ölçüldü; hub ve sıcak takma YOK; gerçek donanımda DENENMEDİ |
+| Dayanıklılık | Açılışta 30 bin bozuk girdiyle ayrıştırıcı fuzz sınaması (HTML, URL, uzlaşı, CERTS, ServerHello) | panik yok (tek sefer 500 bin girdi de geçti); kapsama güdümlü fuzzer DEĞİL |
 | Derleme | Araç zinciri tarihe sabit, yol kırpma, tekrarlanabilir; `YAMA_TAKIBI.md`, `bagimlilik_kontrol.sh` | doğrulandı (aynı makine) |
 
 Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_DONANIM.md.
@@ -61,12 +64,12 @@ Ayrıntı ve sınırlar: TOR_YOLHARITASI.md. Gerçek donanım eksikleri: GERCEK_
 ## Anonimlik özeti (ayrıntı: T7_RAPOR.md)
 
 QEMU'da ölçüldü: ağdan yalnızca Tor rölelerine TCP, DHCP ve ARP çıkıyor; DNS/ICMP/IPv6/NTP yok; doğrudan bağlantı denemeleri engelleniyor;
-MAC her açılışta rastgele. **Açık:** web (HTTPS) kipi TLS parmak izi Tor Browser'a benzemiyor, giriş rölesi açılışlar arası kalıcı değil, saat güvensiz (HTTPS için uzlaşıdan türeyen saat kullanılır), kullanıcıya dönük uygulama yok,
-kapanışta RAM silme yok, kripto kütüphaneleri denetlenmemiş, gerçek donanım denenmedi, ring-0 kod filtreyi atlayabilir.
+MAC her açılışta rastgele. **Açık:** web (HTTPS) kipi TLS parmak izi Tor Browser'a benzemiyor, giriş rölesi açılışlar arası kalıcı değil, saat güvensiz (HTTPS için uzlaşıdan türeyen saat kullanılır), tarayıcı yok (yalnızca metin sayfa görüntüleyici),
+tam RAM silme yok (yalnızca bilinen gizli veriler silinir), kripto kütüphaneleri denetlenmemiş, gerçek donanım denenmedi, ring-0 kod filtreyi atlayabilir.
 
 ## Bilinen sınırlar
 
-- Klavye ABD düzeninde (Türkçe Q düzeni sonraki iş); ekran dolunca baştan başlıyor (kaydırma yok).
+- Klavye Türkçe Q (PS/2 ve USB boot klavye); fare PS/2 ve USB boot fare. USB hub ve sıcak takma yok.
 - virtio-net yalnızca eski (legacy) G/Ç arayüzüyle ve yoklama ile çalışıyor; gerçek ağ kartı/Wi-Fi sürücüsü yok.
-- Derleyici tarihe sabitli değil (`nightly`); tekrarlanabilir derleme yalnızca aynı derleyici sürümüyle doğrulandı.
+- Derleyici tarihe sabit (`nightly-2026-12-11`); tekrarlanabilir derleme aynı makinede doğrulandı.
 - Güvenlik denetimi yapılmadı.

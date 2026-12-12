@@ -168,7 +168,6 @@ fn dock_hesapla(d: &mut Durum) {
     let o = d.o;
     let bh = 32 * o;
     let by = d.h - d.dock_h + (d.dock_h - bh) / 2;
-    let pad_x = 14 * o;
     let bosluk = 8 * o;
     let tanimlar: [(&'static str, Eylem); 9] = [
         ("Bağlan", Eylem::Komut("baglan")),
@@ -182,11 +181,20 @@ fn dock_hesapla(d: &mut Durum) {
         ("Kapat", Eylem::Kapat),
     ];
     let logo_g = 40 * o;
-    let mut toplam = logo_g + bosluk;
-    for (et, _) in tanimlar.iter() {
-        toplam += Tuval::yazi_genislik(et, o) + 2 * pad_x + bosluk;
+    // dar ekranda düğme iç boşluğunu küçült (dock taşmasın)
+    let mut pad_x = 14 * o;
+    let mut toplam;
+    loop {
+        toplam = logo_g + bosluk;
+        for (et, _) in tanimlar.iter() {
+            toplam += Tuval::yazi_genislik(et, o) + 2 * pad_x + bosluk;
+        }
+        toplam -= bosluk;
+        if toplam + 16 * o <= d.w || pad_x <= 3 * o {
+            break;
+        }
+        pad_x -= o;
     }
-    toplam -= bosluk;
     let mut x = d.w.saturating_sub(toplam) / 2;
     d.logo = (x, by + (bh - 32 * o) / 2, 32 * o);
     x += logo_g + bosluk;

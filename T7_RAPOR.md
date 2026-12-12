@@ -80,3 +80,18 @@ Yukarıdaki "açık konular" listesindeki her madde için SONUÇ (ölçüm kanı
 | Gerçek ağ kartı | **kısmen** | Intel e1000 ailesi sürücüsü (82579LM dahil kimlikler) QEMU e1000/e1000e'de uçtan uca sınandı. Gerçek 82579LM'de DENENMEDİ; PHY/ULP/ME çözümleri yok. RTL8125 (HP OmniStudio) ve Wi-Fi: YOK. |
 | USB klavye | **YOK** | xHCI + HID sürücüsü yazılmadı (PS/2 var). |
 | Gerçek donanımda çalıştırma | **YAPILAMADI** | Bu ortamdan erişimim yok. Tanılama imajı hazır (`tanilama_imaji.sh`); sonuçlar kullanıcının makinesinden gelmeli. |
+
+
+## Güncelleme 3 (2026-12-12 gecesi): arayüz, USB girişi, sertleştirme, dayanıklılık
+
+| Konu | Durum | Kanıt / sınır |
+|------|-------|---------------|
+| CPU sertleştirme | NX, SMEP, SMAP açık; çekirdek kullanıcı belleğine yalnızca `stac`/`clac` penceresinde dokunur | Açılışta CR4/EFER geri okunur ("NX=true SMEP=true SMAP=true"); 7 izolasyon saldırısı ve `hello` geçiyor. KPTI yok. |
+| Görsel arayüz | Açılış ekranı, masaüstü, PS/2 fare, dock, taşınabilir kabuk penceresi, Sistem/Hakkında/Kapat pencereleri | `gui_dene.sh`, `gui_tor.sh`, `uefi_gui.sh` (QEMU, BIOS ve UEFI). Düğmelerle Tor'a bağlanıp "Tor ağı: evet" görüldü. Gerçek donanımda DENENMEDİ. |
+| USB klavye/fare | xHCI + HID boot sürücüsü (`usb.rs`) | QEMU'da PS/2 (i8042) KAPALIYKEN USB klavye ile komut yazıldı, USB fare ile düğmeye tıklandı (`usb_dene.sh`). Hub yok, sıcak takma yok, gerçek xHCI'da DENENMEDİ. |
+| Dayanıklılık | Açılışta 30 bin bozuk girdiyle 17 ayrıştırıcı hedefi (HTML, URL, uzlaşı, mikro tanımlayıcı, CERTS, ServerHello) | Panik yok; farklı tohumla tek seferlik 500 bin girdi de panik üretmedi. Kapsama güdümlü fuzzer değildir; Tor hücre/akış ayrıştırıcıları ve TLS kayıt katmanı bu taramada YOK. |
+| Ağ kartı tanılaması | `ag` komutu ve Sistem penceresi: STATUS/CTRL, PHY kimliği/durumu; bağlantı yoksa PHY uyandırılır | QEMU e1000e'de okunur ve doğru görünür. Gerçek 82579LM'de çalışması garanti DEĞİL. |
+| Tekrarlanabilir derleme | Çekirdek SHA-256 `d882fac1d28b3fb38c5c17e964b4eddf3de1a634d4cff643f5192009ee256308` (iki ayrı derleyici adı, aynı sonuç) | `tekrar_derleme.sh`; aynı makinede doğrulandı. |
+
+Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-Fi sürücüsü, açılışlar arası kalıcı giriş rölesi, web kipi TLS parmak izi
+(gerçek bir Firefox/Tor Browser yakalaması olmadan tahminle taklit edilmedi), USB hub/sıcak takma, tarayıcı (JS/CSS/resim bilinçli yok).
