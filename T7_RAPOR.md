@@ -157,3 +157,10 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 
 - Önyükleyiciden en az 1920x1080 istenir (istenmezse donanım yazılımının düşük kipi kalıp panele geriliyordu). Duvar kâğıdı 1920x1080; logo, resim, büyütülmüş yazı, halka/çapraz ikon şekilleri ve fare imleci yumuşatmalı çizilir. QEMU'da (2560x1600 kipi) görsel olarak denetlendi; gerçek makinede hangi kipin seçildiği HENÜZ görülmedi.
 
+## Güncelleme 15: sessiz video
+
+- Yeni bağımlılık (kullanıcı onayıyla): `rusty_h264-decoder` ve `rusty_h264-common` 0.17.4 (BSD-2), std ve montaj özellikleri kapalı. Yeni, az denetlenmiş bir kütüphanedir; kodu satır satır İNCELENMEDİ (yalnızca derleme betiği, `unsafe` kullanımları ve özellik bayrakları bakıldı). Ağdan gelen veriyi çekirdekte (ring 0) işler; bir panik sistemi durdurur.
+- MP4 ayrıştırıcı kendi kodumuz (`video.rs`). Sınama (bilgisayarda): baseline/main/high profillerinde 48/48 kare ffmpeg ile birebir; 2x6000 bozulmuş girdide 0 panik. Bu, hatasız olduğunu göstermez.
+- QEMU (KVM, 2560x1600): 426x240 gerçek hızında; 640x360 gerçek hızın yaklaşık dörtte üçünde (çekirdekte SIMD kapalı). Gerçek makinede ve Tor üzerinden video HENÜZ sınanmadı.
+- Çekirdek yığını 32 MiB'den 96 MiB'ye çıkarıldı.
+

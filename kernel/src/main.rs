@@ -67,6 +67,7 @@ mod tarayici;
 mod tanilama;
 mod tcpip;
 mod usb;
+mod video;
 mod tls;
 mod tls_tor;
 mod tor;

@@ -97,6 +97,8 @@ struct Durum {
     kabuk_yeri: (usize, usize, usize, usize),
     son_sistem: u64,
     son_tarayici: u32,
+    /// Son tam çizimdeki video sayfası ve kare boyutu.
+    son_video: Option<(u32, Option<(usize, usize)>)>,
     baslik_h: usize,
     pad: usize,
     dugmeler: Vec<Dugme>,
@@ -541,7 +543,13 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let cw = Tuval::yazi_genislik("m", o).max(1);
     let govde = 0x14221d;
     t.dikdortgen(p.x + o, p.y + d.baslik_h + 38 * o, p.g - 2 * o, p.h.saturating_sub(d.baslik_h + 38 * o + 6 * o), govde);
-    let b = TARAYICI.lock();
+    let mut b = TARAYICI.lock();
+    b.video_alani = (sutun * cw, satir * 20 * o);
+    if let Some(v) = b.video.as_ref() {
+        // video karesi alanın ortasına
+        let vx = x + (sutun * cw).saturating_sub(v.g) / 2;
+        t.resim(vx, y as isize, v.g, v.y, &v.rgb, 1, y, y + satir * 20 * o, sutun * cw);
+    }
     for (i, s) in b.satirlar.iter().skip(b.kaydirma).take(satir).enumerate() {
         let ly = y + i * 20 * o;
         let metin: String = s.metin.chars().take(sutun).collect();
@@ -617,6 +625,25 @@ fn tarayici_odakta(d: &Durum) -> bool {
     d.ust == Ust::Yok && d.pencereler.last().map(|p| p.tur == PTur::Tarayici).unwrap_or(false)
 }
 
+/// Video oynarken: yalnızca yeni kare ve durum satırı.
+fn video_ciz(d: &Durum) {
+    let Some(p) = d.pencereler.last() else { return };
+    let o = d.o;
+    let (x, y, sutun, satir) = sayfa_alani(d, p);
+    let cw = Tuval::yazi_genislik("m", o).max(1);
+    ekran_islem(|e| {
+        e.cizim(|t, _| {
+            let b = TARAYICI.lock();
+            let Some(v) = b.video.as_ref() else { return };
+            t.resim(x + (sutun * cw).saturating_sub(v.g) / 2, y as isize, v.g, v.y, &v.rgb, 1, y, y + satir * 20 * o, sutun * cw);
+            let dy = p.y + p.h - 24 * o;
+            t.dikdortgen(x, dy, p.g.saturating_sub(28 * o), 16 * o, 0x14221d);
+            let durum: String = b.durum.chars().take(p.g.saturating_sub(44 * o) / cw).collect();
+            t.yazi(x, dy, &durum, GRI, o);
+        })
+    });
+}
+
 /// Odaktaki tarayıcı penceresinin yalnızca araç çubuğunu ya da sayfasını yeniden çizer (en üstte olduğu için güvenli).
 fn tarayici_yenile(d: &Durum, arac: bool, sayfa: bool) {
     let Some(p) = d.pencereler.last() else { return };
@@ -659,6 +686,10 @@ fn tarayici_tus(d: &Durum, tus: Tus) {
         Tus::Basa => tarayici_kaydir(d, -1_000_000),
         Tus::Sona => tarayici_kaydir(d, 1_000_000),
         Tus::Harf(_) | Tus::Geri | Tus::Esc | Tus::Sol | Tus::Sag => {
+            // video sayfasında boşluk: durdur/sürdür (adres kutusuna yazılmaya başlanmadıysa)
+            if matches!(tus, Tus::Harf(' ')) && { let b = TARAYICI.lock(); b.odak.is_none() && b.secili } && tarayici::video_dugme() {
+                return;
+            }
             let kutuda = {
                 let mut g = TARAYICI.lock();
                 let b = &mut *g;
@@ -733,6 +764,9 @@ fn tarayici_tikla(d: &Durum) {
         let o = d.o;
         let (x, y, sutun, satir) = sayfa_alani(d, p);
         if !icinde(d.fx, d.fy, x, y, sutun * Tuval::yazi_genislik("m", o), satir * 20 * o) {
+            return;
+        }
+        if tarayici::video_dugme() {
             return;
         }
         let sira = (d.fy as usize - y) / (20 * o);
@@ -1180,6 +1214,7 @@ pub fn baslat() -> bool {
         kabuk_yeri: (pen_x, pen_y, pen_g, pen_h),
         son_sistem: 0,
         son_tarayici: 0,
+        son_video: None,
         baslik_h,
         pad,
         dugmeler: Vec::new(),
@@ -1355,11 +1390,22 @@ fn isle() {
     }
 
     // ---- tarayıcıda yeni içerik ya da durum
+    tarayici::gorunur_ayarla(tarayici_odakta(d) && d.surukle.is_none());
     let surum = TARAYICI.lock().surum;
     if surum != d.son_tarayici && d.surukle.is_none() && d.ust == Ust::Yok {
         d.son_tarayici = surum;
         if tarayici_odakta(d) {
-            tarayici_yenile(d, true, true);
+            let (sayfa, kare) = {
+                let b = TARAYICI.lock();
+                (b.sayfa_no(), b.video.as_ref().map(|v| (v.g, v.y)))
+            };
+            // aynı video sayfasında aynı boyutta yeni kare: yalnızca kare ve durum satırı çizilir
+            if kare.is_some_and(|(g, _)| g > 0) && d.son_video == Some((sayfa, kare)) {
+                video_ciz(d);
+            } else {
+                tarayici_yenile(d, true, true);
+            }
+            d.son_video = Some((sayfa, kare));
         } else if d.pencereler.iter().any(|p| p.tur == PTur::Tarayici) {
             yenile(d, None);
         }

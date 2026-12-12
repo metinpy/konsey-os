@@ -278,6 +278,27 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                         }
                     }
                 }
+                // <video src=…> ya da <source src=…>: MP4 ise tıklanabilir "Video" bağlantısı olur
+                "video" | "source" if !kapanis && isaretli && aktif_baglanti.is_none() => {
+                    let kaynak = oznitelik(etiket, "src").unwrap_or_default();
+                    let kaynak = kaynak.trim();
+                    let mp4 = kaynak.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase().ends_with(".mp4")
+                        || oznitelik(etiket, "type").map_or(false, |t| t.trim().eq_ignore_ascii_case("video/mp4"));
+                    let tam = if mp4 && !kaynak.is_empty() { taban.and_then(|(host, yol)| url_coz(host, yol, kaynak)) } else { None };
+                    if let Some(url) = tam {
+                        if !baglantilar.contains(&url) {
+                            if !cikti.ends_with('\n') {
+                                cikti.push('\n');
+                            }
+                            isaret_bas(&mut cikti, baglantilar.len().min(KOD_KUTU - 1));
+                            cikti.push_str("[Video oynat]");
+                            cikti.push(ISARET_SON);
+                            cikti.push('\n');
+                            bosluk_bekliyor = false;
+                            baglantilar.push(url);
+                        }
+                    }
+                }
                 "img" if !kapanis => {
                     let kaynak = oznitelik(etiket, "src").unwrap_or_default();
                     let kaynak = kaynak.trim();

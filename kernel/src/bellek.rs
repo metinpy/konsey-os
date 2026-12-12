@@ -12,7 +12,7 @@ use x86_64::structures::paging::{
 use x86_64::{PhysAddr, VirtAddr};
 
 pub const YIGIN_BASI: usize = 0x_4444_4444_0000;
-pub const YIGIN_BOYUTU: usize = 32 * 1024 * 1024; // 32 MiB (uzlaşı belgesi ~3,5 MB, ayrıştırılmış röle listesi vb.)
+pub const YIGIN_BOYUTU: usize = 96 * 1024 * 1024; // 96 MiB (video kareleri ve dosyası; uzlaşı belgesi ~3,5 MB, ayrıştırılmış röle listesi vb.)
 
 /// Serbest bırakılan belleği sıfırlayan genel ayırıcı.
 pub struct SifirlayanAyirici(LockedHeap);

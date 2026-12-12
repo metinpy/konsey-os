@@ -38,4 +38,7 @@ x25519-dalek = { version = "3.0.0", default-features = false, features = ["stati
 x86_64 = "0.15.5"
 zune-core = { version = "0.5.4", default-features = false }
 zune-jpeg = { version = "0.5.15", default-features = false }
+# H.264 video çözücü (sessiz MP4 oynatma); std ve yerel montaj kodu KAPALI
+rusty_h264-decoder = { version = "=0.17.4", default-features = false }
+rusty_h264-common = { version = "=0.17.4", default-features = false, features = ["libm"] }
 zune-png = { version = "0.5.2", default-features = false }

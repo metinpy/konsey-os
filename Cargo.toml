@@ -11,3 +11,9 @@ lto = true
 # Çıktıya gömülen dosya yollarını (araç zinciri dizini, cargo kayıt defteri, çalışma dizini) kırpar: tekrarlanabilir
 # derleme için şart (farklı makine/dizin/araç zinciri adı aynı ikiliyi vermeli).
 trim-paths = "all"
+
+# Video çözücü boyut için değil hız için derlenir (kare başına süre belirgin düşer).
+[profile.release.package.rusty_h264-decoder]
+opt-level = 3
+[profile.release.package.rusty_h264-common]
+opt-level = 3

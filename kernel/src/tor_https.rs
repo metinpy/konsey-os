@@ -20,6 +20,8 @@ pub struct Yanit {
 }
 
 const EN_FAZLA: usize = 2 * 1024 * 1024;
+/// `.mp4` ile biten adresler için indirme sınırı.
+pub const EN_FAZLA_VIDEO: usize = 16 * 1024 * 1024;
 const KULLANICI_AJANI: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
 
 /// SINAMA: `baglanti_adresi:443`'e Tor üzerinden bağlanır, ama sertifikayı `dogrulama_adi` adına göre doğrular.
@@ -162,7 +164,9 @@ pub async fn istek_yonlendirmeli(o: &Onyukleme, url: &str, metot: &str, govde: O
         let mut y: Option<Yanit> = None;
         let mut son_hata = String::new();
         for deneme in 1..=3 {
-            let sonuc = crate::gorev::zaman_asimi(120_000, https_istek(o, &host, port, &yol, &metot, govde.as_deref())).await;
+            let video = yol.split('?').next().unwrap_or("").to_ascii_lowercase().ends_with(".mp4");
+            let (sinir, sure) = if video { (EN_FAZLA_VIDEO, 600_000) } else { (EN_FAZLA, 120_000) };
+            let sonuc = crate::gorev::zaman_asimi(sure, istek_ic(o, &host, port, &yol, &metot, govde.as_deref(), true, sinir)).await;
             match sonuc {
                 Some(Ok(r)) => {
                     y = Some(r);

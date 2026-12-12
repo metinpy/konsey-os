@@ -257,6 +257,26 @@ impl<'a> Tuval<'a> {
         if rgb_.len() < g * h * 3 {
             return;
         }
+        // 1:1 (video kareleri): örnekleme yok; her satır tek seferde tampona yazılır
+        if olcek == 1 {
+            let bpp = self.bilgi.bytes_per_pixel.min(4);
+            let bgr = self.bilgi.pixel_format == PixelFormat::Bgr;
+            let gorunen = g.min(en_cok_g).min(self.bilgi.width.saturating_sub(x));
+            for j in 0..h {
+                let yy = y + j as isize;
+                if yy < ust as isize || yy >= alt as isize || yy as usize >= self.bilgi.height || gorunen == 0 {
+                    continue;
+                }
+                let o = (yy as usize * self.bilgi.stride + x) * bpp;
+                let Some(hedef) = self.tampon.get_mut(o..o + gorunen * bpp) else { break };
+                for (d, p) in hedef.chunks_exact_mut(bpp).zip(rgb_[j * g * 3..].chunks_exact(3)) {
+                    let v = if bgr { [p[2], p[1], p[0], 0] } else { [p[0], p[1], p[2], 0] };
+                    d.copy_from_slice(&v[..bpp]);
+                }
+                self.kirli.ekle(x, yy as usize, gorunen, 1);
+            }
+            return;
+        }
         for j in 0..h * olcek {
             let yy = y + j as isize;
             if yy < ust as isize || yy >= alt as isize {
