@@ -37,6 +37,24 @@ async fn tus_bekle() -> Tus {
     }
 }
 
+/// Tor açılışı sürüyor mu? (masaüstü paneli gösterir)
+static BAGLANIYOR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+struct BaglaniyorBekci;
+impl Drop for BaglaniyorBekci {
+    fn drop(&mut self) {
+        BAGLANIYOR.store(false, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn tor_bagli() -> bool {
+    TOR.lock().is_some()
+}
+
+pub fn tor_baglaniyor() -> bool {
+    BAGLANIYOR.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn hata(m: &str) {
     yazdirln!("\x04hata: {}\x02", m);
 }
@@ -62,6 +80,7 @@ pub async fn calistir(ag_acik: bool) {
     yazdirln!("{}", "=".repeat(s.min(100)));
     uyari("Araştırma amaçlıdır: denetlenmedi, yalnızca sanal makinede denendi. Gerçek anonimlik ihtiyacı için KULLANMAYIN.");
     yazdirln!("Başlamak için \x01baglan\x02 (Tor'a bağlan), sonra \x01getir check.torproject.org/api/ip\x02. Komutlar: \x01yardim\x02");
+    yazdirln!("Alttaki düğmeleri fareyle kullanabilir ya da komut yazabilirsiniz. Pencereyi başlığından sürükleyerek taşıyın.");
     if !ag_acik {
         uyari("Ağ AÇILMADI (kripto sınamaları ya da güvenilir rastgelelik sağlanamadı). 'acilis' komutuyla ayrıntıya bakın.");
     }
@@ -391,6 +410,8 @@ impl Kabuk {
             yazdirln!("Zaten bağlı. (yeniden bağlanmak için yenidenbaslat)");
             return;
         }
+        BAGLANIYOR.store(true, core::sync::atomic::Ordering::Relaxed);
+        let _bekci = BaglaniyorBekci;
         yazdirln!("DHCP bekleniyor...");
         match tcpip::adres_bekle(20_000).await {
             Ok(a) => yazdirln!("Adres: {}", a),

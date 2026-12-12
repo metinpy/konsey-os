@@ -33,6 +33,7 @@ static IDT: Lazy<InterruptDescriptorTable> = Lazy::new(|| {
     idt.divide_error.set_handler_fn(sifira_bolme);
     idt[ZAMANLAYICI].set_handler_fn(zamanlayici);
     idt[KLAVYE].set_handler_fn(klavye);
+    idt[crate::fare::FARE_VEKTOR].set_handler_fn(crate::fare::isleyici);
     idt
 });
 
@@ -160,8 +161,29 @@ pub fn zamanlayici_calisiyor() -> bool {
     false
 }
 
-/// Tampondaki bir sonraki tuşu döndürür (yoksa None). Kesmeler kapatılarak kilitlenme önlenir.
+/// Tampondaki bir sonraki tuşu döndürür (yoksa None). Masaüstünde açılır pencere açıkken tuşlar kabuğa verilmez.
 pub fn tus_oku() -> Option<Tus> {
+    if crate::masaustu::MODAL.load(Ordering::Relaxed) {
+        return None;
+    }
+    tus_modal_oku()
+}
+
+/// Masaüstü düğmeleri kabuğa tuş yazar (kesme işleyicisiyle aynı halkaya).
+pub fn tus_ekle(tus: Tus) {
+    interrupts::without_interrupts(|| {
+        let mut t = TUS_TAMPONU.lock();
+        let sonraki = (t.son + 1) % TAMPON_BOYUTU;
+        if sonraki != t.bas {
+            let s = t.son;
+            t.veri[s] = tus;
+            t.son = sonraki;
+        }
+    });
+}
+
+/// Açılır pencere dahil, tampondaki bir sonraki tuşu döndürür. Kesmeler kapatılarak kilitlenme önlenir.
+pub fn tus_modal_oku() -> Option<Tus> {
     interrupts::without_interrupts(|| {
         let mut t = TUS_TAMPONU.lock();
         if t.bas == t.son {

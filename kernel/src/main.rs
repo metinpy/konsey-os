@@ -44,7 +44,9 @@ mod bellek;
 mod cikis;
 mod e1000;
 mod ekran;
+mod fare;
 mod gdt;
+mod grafik;
 mod gorev;
 mod guc;
 mod html;
@@ -53,6 +55,7 @@ mod kat;
 mod klavye;
 mod kullanici;
 mod kesme;
+mod masaustu;
 mod pci;
 mod rng;
 mod seri;
@@ -130,6 +133,8 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     if let Some(fb) = bilgi.framebuffer.as_mut() {
         *ekran::EKRAN.lock() = Some(ekran::Ekran::yeni(fb));
     }
+    #[cfg(not(feature = "tanilama"))]
+    masaustu::acilis_ekrani();
 
     yazdirln!("KonseyOS çekirdeği v0.4");
     yazdirln!("=======================");
@@ -140,6 +145,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     kesme::baslat();
     x86_64::instructions::interrupts::int3();
     yazdirln!("[tamam] GDT/IDT yüklendi, breakpoint istisnası işlendi");
+    masaustu::ilerleme(10, "Kesmeler ve zamanlayıcı");
     #[cfg(not(feature = "tanilama"))]
     {
         kesme::kesmeleri_ac();
@@ -180,6 +186,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     let mut ayirici = unsafe { bellek::KareAyirici::yeni(bolgeler) };
     bellek::yigin_baslat(&mut esleyici, &mut ayirici).expect("yığın başlatılamadı");
     yazdirln!("[tamam] Çekirdek yığını hazır: {} KiB", bellek::YIGIN_BOYUTU / 1024);
+    masaustu::ilerleme(25, "Bellek hazır");
 
     #[cfg(feature = "tanilama")]
     tanilama::calistir(ofset, bilgi.rsdp_addr.into_option(), bolgeler, &mut esleyici, &mut ayirici);
@@ -193,6 +200,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
         panic!("zamanlayıcı kesmesi gelmiyor: bu düzende kesme yolu (IOAPIC/APIC zamanlayıcısı) kurulmalı");
     }
     yazdirln!("[tamam] Zamanlayıcı kesmesi doğrulandı (tik geliyor)");
+    masaustu::ilerleme(35, "Zamanlayıcı doğrulandı");
 
     let kutu = Box::new(41);
     let mut sayilar = Vec::new();
@@ -211,7 +219,9 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     // ---- T0: kripto kendi kendine sınamalar ve güvenilir rastgelelik
     yazdirln!();
     yazdirln!("Kripto bilinen-cevap sınamaları:");
+    masaustu::ilerleme(45, "Kripto bilinen-cevap sınamaları");
     let (toplam, gecen) = kat::calistir();
+    masaustu::ilerleme(60, "Rastgelelik kaynakları");
     let kat_tamam = toplam == gecen;
     let guvenli_rastgelelik = match rng::baslat(&mut ayirici, ofset) {
         Ok(k) => {
@@ -230,6 +240,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     };
 
     // ---- Aşama 4b: kullanıcı modu (ring 3), süreçler, sistem çağrıları, izolasyon sınamaları
+    masaustu::ilerleme(70, "Süreç yalıtımı sınamaları");
     kullanici::baslat();
     {
         let (nx, smep, smap) = kullanici::korumalar();
@@ -274,6 +285,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
 
     // ---- Aşama 5: ağ aygıtı. Kripto sınamaları geçmeden ve güvenilir rastgelelik olmadan AÇILMAZ
     // (başarısızlık anonimliği düşürmez: rastgele MAC/port ve ileride TLS/Tor anahtarları buna bağlı).
+    masaustu::ilerleme(88, "Ağ aygıtı aranıyor");
     let mut ag_acik = false;
     if kat_tamam && guvenli_rastgelelik {
         match ag::Ag::baslat(&mut esleyici, &mut ayirici, ofset) {
@@ -296,7 +308,22 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     }
 
     // ---- Kabuk: açılış günlüğü kaydedilir, ekran silinir, geri kaydırma açılır, kabuk başlar
+    masaustu::ilerleme(97, "Masaüstü hazırlanıyor");
+    let sorun = !kat_tamam || !guvenli_rastgelelik || !izolasyon_tamam;
+    let gunluk = ACILIS.lock().metin();
     ACILIS.lock().acik = false;
+    #[cfg(not(feature = "tanilama"))]
+    {
+        // Sorun varsa (kripto sınaması, rastgelelik ya da yalıtım) masaüstü AÇILMAZ: açılış günlüğü metin kipinde gösterilir.
+        if sorun || !masaustu::baslat() {
+            masaustu::metin_kipine_don(if sorun { Some(gunluk) } else { None });
+            if sorun {
+                yazdirln!("\n\x04Açılış sınamalarından biri BAŞARISIZ: masaüstü açılmadı. Günlüğü yukarıda inceleyin.\x02\n");
+            }
+        }
+    }
+    #[cfg(feature = "tanilama")]
+    let _ = (sorun, gunluk);
     if let Some(e) = ekran::EKRAN.lock().as_mut() {
         e.gecmis_ac();
         e.sil();
@@ -590,6 +617,7 @@ fn panik(bilgi: &PanicInfo) -> ! {
     let _ = writeln!(seri::Seri, "\nÇEKİRDEK PANİĞİ: {}", bilgi);
     if let Some(mut ekran) = ekran::EKRAN.try_lock() {
         if let Some(e) = ekran.as_mut() {
+            e.acil_metin_kipi();
             let _ = writeln!(e, "\nÇEKİRDEK PANİĞİ: {}", bilgi);
         }
     }

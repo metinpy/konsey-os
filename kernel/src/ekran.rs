@@ -10,6 +10,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, FrameBufferInfo, PixelFormat};
 use core::fmt;
+use crate::grafik::Tuval;
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 use spin::Mutex;
 
@@ -46,7 +47,42 @@ pub struct Ekran {
     /// Tanılama kipinde ekran dolunca kaydırılmaz; sonraki çıktı yok sayılır (rapor kaybolmasın).
     sabit: bool,
     dolu: bool,
+    /// Terminal penceresinin piksel konumu (sol-üst hücre). Masaüstü kipinde pencere taşınınca değişir.
+    ox: usize,
+    oy: usize,
+    /// Açılış ekranı sırasında hücre çizimi kapalıdır (metin yine ızgaraya yazılır, ekrana çizilmez).
+    cizim_kapali: bool,
+    masa: bool,
+    fare_acik: bool,
+    fare_gorunur: bool,
+    fare_x: usize,
+    fare_y: usize,
+    fare_kayit: [u32; 24 * 38],
 }
+
+const IMLEC: [&str; 19] = [
+    "X           ",
+    "XX          ",
+    "X.X         ",
+    "X..X        ",
+    "X...X       ",
+    "X....X      ",
+    "X.....X     ",
+    "X......X    ",
+    "X.......X   ",
+    "X........X  ",
+    "X.....XXXXX ",
+    "X..X..X     ",
+    "X.X X..X    ",
+    "XX  X..X    ",
+    "X    X..X   ",
+    "     X..X   ",
+    "      X..X  ",
+    "      X..X  ",
+    "       XX   ",
+];
+const IMLEC_G: usize = 12;
+const IMLEC_Y: usize = 19;
 
 fn hucre_yap(c: char, nitelik: u8) -> u32 {
     (nitelik as u32) << 24 | (c as u32 & 0x00FF_FFFF)
@@ -100,6 +136,15 @@ impl Ekran {
             imlec_acik: false,
             sabit: false,
             dolu: false,
+            ox: KENAR,
+            oy: KENAR,
+            cizim_kapali: false,
+            masa: false,
+            fare_acik: false,
+            fare_gorunur: false,
+            fare_x: 0,
+            fare_y: 0,
+            fare_kayit: [0; 24 * 38],
         };
         e.tampon.fill(0);
         e
@@ -126,6 +171,12 @@ impl Ekran {
         self.cy = 0;
         self.imlec_acik = false;
         self.dolu = false;
+        self.ox = KENAR;
+        self.oy = KENAR;
+        self.masa = false;
+        self.fare_acik = false;
+        self.fare_gorunur = false;
+        self.cizim_kapali = false;
         for b in self.tampon.iter_mut() {
             unsafe { core::ptr::write_volatile(b, 0) };
         }
@@ -176,14 +227,22 @@ impl Ekran {
     fn hucre_ciz_ham(&mut self, c: usize, r: usize, deger: u32, ters: bool) {
         let idx = r * self.sutun + c;
         let anahtar = deger | (ters as u32) << 30;
-        if self.ekranda[idx] == anahtar {
+        if self.cizim_kapali || self.ekranda[idx] == anahtar {
             return;
         }
         self.ekranda[idx] = anahtar;
+        let fare_kesisir = self.fare_gorunur && {
+            let (hx, hy) = (self.ox + c * self.hucre_g, self.oy + r * self.hucre_y);
+            let (fg, fy) = (IMLEC_G * self.olcek, IMLEC_Y * self.olcek);
+            hx < self.fare_x + fg && self.fare_x < hx + self.hucre_g && hy < self.fare_y + fy && self.fare_y < hy + self.hucre_y
+        };
+        if fare_kesisir {
+            self.fare_sil();
+        }
         let ch = char::from_u32(deger & 0x00FF_FFFF).unwrap_or('?');
         let nit = ((deger >> 24) & 0x3F) as u8;
         let raster = get_raster(ch, FontWeight::Regular, YAZI_YUKSEKLIGI).or_else(|| get_raster('?', FontWeight::Regular, YAZI_YUKSEKLIGI));
-        let (x0, y0) = (KENAR + c * self.hucre_g, KENAR + r * self.hucre_y);
+        let (x0, y0) = (self.ox + c * self.hucre_g, self.oy + r * self.hucre_y);
         let o = self.olcek;
         let gorsel_g = (self.hucre_g / o).min(24);
         let mut yog = [[0u8; 24]; 16];
@@ -223,6 +282,175 @@ impl Ekran {
                 self.tampon[ofs..son].copy_from_slice(&satir_tamponu[..genislik_px * bpp]);
             }
         }
+        if fare_kesisir {
+            self.fare_ciz();
+        }
+    }
+
+    // ---------------------------------------------------------------- masaüstü desteği
+
+    /// Çerçeve tamponuna doğrudan çizim için araç (fare imleci kaydı çağıranın sorumluluğundadır: `cizim` kullanın).
+    pub fn tuval(&mut self) -> Tuval<'_> {
+        Tuval { tampon: &mut *self.tampon, bilgi: self.bilgi }
+    }
+
+    pub fn ekran_boyutu(&self) -> (usize, usize) {
+        (self.bilgi.width, self.bilgi.height)
+    }
+
+    pub fn olcek(&self) -> usize {
+        self.olcek
+    }
+
+    pub fn hucre_boyutu(&self) -> (usize, usize) {
+        (self.hucre_g, self.hucre_y)
+    }
+
+    /// Fare imlecini gizleyip `f` ile çizer, sonra imleci geri koyar.
+    pub fn cizim<R>(&mut self, f: impl FnOnce(&mut Tuval<'_>, usize) -> R) -> R {
+        self.fare_sil();
+        let o = self.olcek;
+        let r = {
+            let mut t = self.tuval();
+            f(&mut t, o)
+        };
+        self.fare_ciz();
+        r
+    }
+
+    pub fn cizim_kapat(&mut self, kapali: bool) {
+        self.cizim_kapali = kapali;
+    }
+
+    /// Terminal penceresini yerleştirir: sol-üst piksel konumu ve hücre sayısı. Izgara SİLİNİR.
+    pub fn pencere_ayarla(&mut self, ox: usize, oy: usize, sutun: usize, satir: usize) {
+        let sutun = sutun.max(20);
+        let mut satir = satir.max(5);
+        if sutun * satir > MAX_HUCRE {
+            satir = MAX_HUCRE / sutun;
+        }
+        let tum: &'static mut [u32; MAX_HUCRE] = unsafe { &mut *core::ptr::addr_of_mut!(HUCRELER) };
+        self.hucre = &mut tum[..sutun * satir];
+        self.hucre.fill(b' ' as u32);
+        let tum2: &'static mut [u32; MAX_HUCRE] = unsafe { &mut *core::ptr::addr_of_mut!(EKRANDA) };
+        self.ekranda = &mut tum2[..sutun * satir];
+        self.ekranda.fill(u32::MAX);
+        self.sutun = sutun;
+        self.satir = satir;
+        self.ox = ox;
+        self.oy = oy;
+        self.masa = true;
+        self.cx = 0;
+        self.cy = 0;
+        self.kaydirma = 0;
+        self.dolu = false;
+        self.imlec_acik = false;
+        self.gecmis.clear();
+    }
+
+    /// Masaüstünü/açılış ekranını bırakıp tam ekran metin kipine döner (panik, açılış sorunu, kapanış).
+    pub fn acil_metin_kipi(&mut self) {
+        let (w, h) = (self.bilgi.width, self.bilgi.height);
+        let sutun = (w.saturating_sub(2 * KENAR) / self.hucre_g).max(1);
+        let satir = (h.saturating_sub(2 * KENAR) / self.hucre_y).max(1);
+        self.pencere_ayarla(KENAR, KENAR, sutun, satir);
+        self.masa = false;
+        self.cizim_kapali = false;
+        self.fare_acik = false;
+        self.fare_gorunur = false;
+        self.sabit = false;
+        self.tampon.fill(0);
+        self.ekranda.fill(b' ' as u32);
+    }
+
+    pub fn pencere_konumu(&self) -> (usize, usize) {
+        (self.ox, self.oy)
+    }
+
+    pub fn pencere_tasi(&mut self, ox: usize, oy: usize) {
+        self.ox = ox;
+        self.oy = oy;
+    }
+
+    /// Terminal hücrelerinin tamamını yeniden çizer (arka plan değiştiyse).
+    pub fn hucreleri_yeniden_ciz(&mut self) {
+        self.ekranda.fill(u32::MAX);
+        self.imlec_acik = false;
+        self.tum_ciz();
+    }
+
+    pub fn fare_ac(&mut self, x: usize, y: usize) {
+        self.fare_sil();
+        self.fare_acik = true;
+        self.fare_x = x;
+        self.fare_y = y;
+        self.fare_ciz();
+    }
+
+    pub fn fare_konum(&self) -> (usize, usize) {
+        (self.fare_x, self.fare_y)
+    }
+
+    /// Altındaki piksel kaydı geçersizse (arka plan yeniden çizildi) çağrılır: eski kaydı geri YAZMADAN unut.
+    pub fn fare_unut(&mut self) {
+        self.fare_gorunur = false;
+    }
+
+    pub fn fare_tasi(&mut self, x: usize, y: usize) {
+        if !self.fare_acik {
+            return;
+        }
+        self.fare_sil();
+        self.fare_x = x.min(self.bilgi.width.saturating_sub(1));
+        self.fare_y = y.min(self.bilgi.height.saturating_sub(1));
+        self.fare_ciz();
+    }
+
+    pub fn fare_ciz(&mut self) {
+        if !self.fare_acik || self.fare_gorunur {
+            return;
+        }
+        let o = self.olcek;
+        let (w, h) = (self.bilgi.width, self.bilgi.height);
+        let (fx, fy) = (self.fare_x, self.fare_y);
+        let mut t = Tuval { tampon: &mut *self.tampon, bilgi: self.bilgi };
+        for dy in 0..IMLEC_Y * o {
+            let satir = IMLEC[dy / o].as_bytes();
+            for dx in 0..IMLEC_G * o {
+                let (px, py) = (fx + dx, fy + dy);
+                if px >= w || py >= h {
+                    continue;
+                }
+                let ch = satir[dx / o];
+                if ch == b' ' {
+                    continue;
+                }
+                self.fare_kayit[dy * 24 + dx] = t.oku(px, py);
+                t.nokta(px, py, if ch == b'X' { 0x04120d } else { 0xffffff });
+            }
+        }
+        self.fare_gorunur = true;
+    }
+
+    pub fn fare_sil(&mut self) {
+        if !self.fare_gorunur {
+            return;
+        }
+        let o = self.olcek;
+        let (w, h) = (self.bilgi.width, self.bilgi.height);
+        let (fx, fy) = (self.fare_x, self.fare_y);
+        let mut t = Tuval { tampon: &mut *self.tampon, bilgi: self.bilgi };
+        for dy in 0..IMLEC_Y * o {
+            let satir = IMLEC[dy / o].as_bytes();
+            for dx in 0..IMLEC_G * o {
+                let (px, py) = (fx + dx, fy + dy);
+                if px >= w || py >= h || satir[dx / o] == b' ' {
+                    continue;
+                }
+                t.nokta(px, py, self.fare_kayit[dy * 24 + dx]);
+            }
+        }
+        self.fare_gorunur = false;
     }
 
     /// Görünür satır `r` için kaynak hücreler (geri kaydırma dikkate alınır).
@@ -279,10 +507,18 @@ impl Ekran {
         self.hucre.fill(b' ' as u32);
         self.cx = 0;
         self.cy = 0;
-        self.tampon.fill(0);
-        self.ekranda.fill(b' ' as u32);
+        if !self.masa {
+            self.fare_gorunur = false;
+            self.tampon.fill(0);
+            self.ekranda.fill(b' ' as u32);
+        } else {
+            // masaüstü penceresi: yalnızca terminal alanı silinir
+            self.ekranda.fill(u32::MAX);
+            self.tum_ciz();
+        }
         self.imlec_acik = false;
         self.imlec_ciz();
+        self.fare_ciz();
     }
 
     /// Geri kaydırma: `delta` > 0 yukarı (eskiye) gider, < 0 aşağı (yeniye).
