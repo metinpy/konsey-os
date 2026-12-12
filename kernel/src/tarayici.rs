@@ -464,6 +464,11 @@ async fn ornek_akit(no: u32) {
     akis_bitir(no, None);
 }
 
+/// Ses düzeyi gibi yalnızca görünümü değiştiren durumlarda yeniden çizim ister.
+pub fn video_yeniden_ciz() {
+    TARAYICI.lock().surum += 1;
+}
+
 /// Tarayıcı penceresi öndeyken oynatılır; değilse video durur (görünmeyen kare çözülmez).
 static GORUNUR: AtomicBool = AtomicBool::new(false);
 
@@ -519,6 +524,9 @@ impl Drop for Oynatma {
 
 /// Ses halkasında tutulmaya çalışılan süre (kare): yarım saniye.
 const SES_ONDE: u64 = 24_000;
+/// İndirme yetişemeyip halka boşaldıysa, sürdürmeden önce biriktirilen süre (kare): dört saniye. Kısa kısa
+/// kesilmek yerine seyrek ve daha uzun beklenir.
+const SES_YENIDEN: usize = 192_000;
 
 fn sure_yaz(ms: u64) -> String {
     format!("{:02}:{:02}", ms / 60_000, ms / 1000 % 60)
@@ -570,9 +578,12 @@ impl Oynatma {
         ses::var() && self.oy.as_ref().map_or(false, |o| o.video.sesli())
     }
 
+    /// Duraklatma: halkada bekleyen ses geri alınır, sürdürünce kaldığı yerden çalar.
     fn ses_durdur(&mut self) {
         if self.ses_caliyor {
-            ses::calistir(false);
+            let mut geri = ses::geri_al();
+            geri.append(&mut self.pcm);
+            self.pcm = geri;
             self.ses_caliyor = false;
         }
     }
@@ -584,10 +595,19 @@ impl Oynatma {
             self.tamponluyor = true;
         }
         if self.tamponluyor {
+            // ilk açılışta yarım saniye yeter; çalarken boşaldıysa daha fazla biriktirilir
+            let esik = 2 * if self.kare == 0 { SES_ONDE as usize } else { SES_YENIDEN };
             let a = AKIS.lock();
             let Some(o) = self.oy.as_mut() else { return };
-            while a.no == self.no && self.pcm.len() < 2 * SES_ONDE as usize && o.ses_sonraki(&a.veri, &mut self.pcm) {}
-            if self.pcm.len() < 2 * SES_ONDE as usize && !a.bitti {
+            while a.no == self.no && self.pcm.len() < esik && o.ses_sonraki(&a.veri, &mut self.pcm) {}
+            if self.pcm.len() < esik && !a.bitti {
+                let (boy, toplam, oran) = (a.veri.len(), a.toplam, self.pcm.len() * 100 / esik);
+                drop(a);
+                if self.kare > 0 && gorev::simdi_ms() >= self.son_bilgi + 500 {
+                    self.son_bilgi = gorev::simdi_ms();
+                    let inen = toplam.filter(|&t| t > 0).map_or_else(|| format!("{} KB", boy / 1024), |t| format!("indi %{}", boy * 100 / t));
+                    self.durum_yaz(&mut TARAYICI.lock(), &format!("Ara belleğe alınıyor %{} ({})", oran, inen));
+                }
                 return;
             }
             self.tamponluyor = false;
@@ -667,7 +687,6 @@ impl Oynatma {
             }
             video::Sonraki::Bitti => {
                 drop(a);
-                self.ses_durdur();
                 self.bitti = true;
                 crate::seri_yazdirln!("[tarayici] video bitti: {} kare, {} ms", self.kare, gorev::simdi_ms().saturating_sub(self.ilk_an));
                 self.durum_yaz(&mut TARAYICI.lock(), "Bitti");
@@ -683,7 +702,18 @@ impl Oynatma {
             let d = core::mem::replace(&mut t.video_bastan, false);
             (t.video_duraklat, d, t.video_alani)
         };
+        // çalınan bölge her turda silinsin (duraklatılmışken de)
+        let _ = ses::bekleyen_kare();
         if self.bitti {
+            // görüntü bittiyse sesin kalanı da çalınır
+            if self.ses_caliyor && !self.ses_tukendi {
+                self.ses_besle();
+            }
+            // hepsi çalındıysa akış durur
+            if self.ses_caliyor && self.pcm.is_empty() && ses::bekleyen_kare() == 0 {
+                ses::calistir(false);
+                self.ses_caliyor = false;
+            }
             if !dugme {
                 return Ok(());
             }

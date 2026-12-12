@@ -617,12 +617,21 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let kw = Tuval::yazi_genislik(&konum, o);
     t.yazi((p.x + p.g).saturating_sub(kw + 14 * o), dy, &konum, GRI, o);
     let sigan = p.g.saturating_sub(kw + 44 * o) / cw;
-    let durum: String = b.durum.chars().take(sigan).collect();
+    let durum: String = durum_metni(&b).chars().take(sigan).collect();
     t.yazi(x, dy, &durum, if b.yukleniyor { SARI } else { GRI }, o);
 }
 
 fn tarayici_odakta(d: &Durum) -> bool {
     d.ust == Ust::Yok && d.pencereler.last().map(|p| p.tur == PTur::Tarayici).unwrap_or(false)
+}
+
+/// Durum satırı; video sayfasında ses düzeyi de yazılır.
+fn durum_metni(b: &tarayici::Tarayici) -> String {
+    if b.video.is_some() && crate::ses::var() {
+        format!("{}   Ses %{} (↑↓ ayarla, M sustur)", b.durum, crate::ses::duzey())
+    } else {
+        b.durum.clone()
+    }
 }
 
 /// Video oynarken: yalnızca yeni kare ve durum satırı.
@@ -638,7 +647,7 @@ fn video_ciz(d: &Durum) {
             t.resim(x + (sutun * cw).saturating_sub(v.g) / 2, y as isize, v.g, v.y, &v.rgb, 1, y, y + satir * 20 * o, sutun * cw);
             let dy = p.y + p.h - 24 * o;
             t.dikdortgen(x, dy, p.g.saturating_sub(28 * o), 16 * o, 0x14221d);
-            let durum: String = b.durum.chars().take(p.g.saturating_sub(44 * o) / cw).collect();
+            let durum: String = durum_metni(&b).chars().take(p.g.saturating_sub(44 * o) / cw).collect();
             t.yazi(x, dy, &durum, GRI, o);
         })
     });
@@ -660,6 +669,12 @@ fn tarayici_yenile(d: &Durum, arac: bool, sayfa: bool) {
 }
 
 fn tarayici_kaydir(d: &Durum, delta: isize) {
+    // video sayfasında yukarı/aşağı (ve fare tekerleği) ses düzeyini değiştirir
+    if TARAYICI.lock().video.is_some() {
+        crate::ses::duzey_degistir(if delta < 0 { 10 } else { -10 });
+        tarayici::video_yeniden_ciz();
+        return;
+    }
     let Some(p) = d.pencereler.last() else { return };
     let satir = sayfa_alani(d, p).3;
     let degisti = {
@@ -687,6 +702,11 @@ fn tarayici_tus(d: &Durum, tus: Tus) {
         Tus::Sona => tarayici_kaydir(d, 1_000_000),
         Tus::Harf(_) | Tus::Geri | Tus::Esc | Tus::Sol | Tus::Sag => {
             // video sayfasında boşluk: durdur/sürdür (adres kutusuna yazılmaya başlanmadıysa)
+            if matches!(tus, Tus::Harf('m' | 'M')) && { let b = TARAYICI.lock(); b.video.is_some() && b.odak.is_none() && b.secili } {
+                crate::ses::sustur_ac();
+                tarayici::video_yeniden_ciz();
+                return;
+            }
             if matches!(tus, Tus::Harf(' ')) && { let b = TARAYICI.lock(); b.odak.is_none() && b.secili } && tarayici::video_dugme() {
                 return;
             }

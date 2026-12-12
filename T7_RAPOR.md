@@ -179,3 +179,9 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Sınama: ffmpeg'e göre ses hatası sinyalin 33-40 dB altında; 6000 bozuk girdide panik yok. QEMU'da ses kartı çıktısı kaydedilip denetlendi (düz, indirerek, duraklatarak oynatma: atlama/tekrar yok). Duraklatmada QEMU'da yaklaşık çeyrek saniyelik ses kayboluyor.
 - Gerçek donanımda (Lifebook'un codec'i) ses HENÜZ denenmedi; bazı dizüstülerde hoparlör için ek ayar (GPIO, yükselteç) gerekir ve ses çıkmayabilir.
 
+## Güncelleme 18: ses düzeyi, duraklatma, yavaş indirme
+
+- Ses düzeyi (yazılımda, onluk adımlar, başlangıç %60) ve susturma. Duraklatma artık akışı durdurmuyor: çalınmamış ses geri alınıp sürdürürken yeniden yazılıyor. İndirme yetişemezse dört saniyelik ses birikene kadar beklenir (ilk açılışta yarım saniye).
+- QEMU'da yükselen tonla ses kaydı denetlendi (düz, parça parça inen, iki kez duraklatma, düzey/susturma): geri atlama yok, 6 saniyenin tamamı duyuldu, 144/144 kare. Gerçek donanım ve Tor HENÜZ sınanmadı.
+- Mikrofon/kayıt yolu bilerek yok.
+

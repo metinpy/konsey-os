@@ -2,7 +2,9 @@
 //! 48 kHz, 16 bit, iki kanal. DMA halkası: çalınan bölge hemen sıfırlanır (veri yetişmezse eski ses tekrar etmez,
 //! sessizlik çıkar; çalınmış ses bellekte kalmaz).
 use crate::{bellek::KareAyirici, gorev, pci};
+use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
 use x86_64::structures::paging::{Mapper, Page, PageTableFlags, PhysFrame, Size4KiB};
 use x86_64::{PhysAddr, VirtAddr};
@@ -13,12 +15,48 @@ const MMIO_SAYFA: u64 = 4;
 const HALKA: usize = 256 * 1024;
 const HALKA_KARE: u64 = (HALKA / 4) as u64;
 const BOSALMA_PAYI: u64 = 4_096;
+/// Donanımın önceden okuyabileceği kabul edilen pay: bundan ilerisi hâlâ değiştirilebilir (43 ms).
+const DEGISMEZ: u64 = 2_048;
+
+/// Ses düzeyi (0..=100) ve susturma.
+static DUZEY: AtomicU32 = AtomicU32::new(60);
+static SUSTU: AtomicBool = AtomicBool::new(false);
+
+/// Geçerli ses düzeyi; susturulmuşsa 0.
+pub fn duzey() -> u32 {
+    if SUSTU.load(Ordering::Relaxed) {
+        0
+    } else {
+        DUZEY.load(Ordering::Relaxed)
+    }
+}
+
+/// Düzeyi onluk adımlarla değiştirir (susturmayı da kaldırır). Henüz çalınmamış ses hemen yeni düzeye geçer.
+pub fn duzey_degistir(fark: i32) {
+    let yeni = (duzey() as i32 + fark).clamp(0, 100) as u32;
+    DUZEY.store(yeni, Ordering::Relaxed);
+    SUSTU.store(false, Ordering::Relaxed);
+    yeniden_olcekle();
+}
+
+pub fn sustur_ac() {
+    SUSTU.fetch_xor(true, Ordering::Relaxed);
+    yeniden_olcekle();
+}
+
+/// Kulağa düzgün gelsin diye düzeyin karesiyle çarpılır.
+fn olcekle(v: i16) -> i16 {
+    let d = duzey() as i32;
+    (v as i32 * d * d / 10_000) as i16
+}
 
 struct Kart {
     /// Çıkış akışı tanımlayıcısının yazmaçları.
     akis: u64,
     /// DMA halkasının çekirdek adresi.
     halka: *mut i16,
+    /// Halkadaki örneklerin ölçeklenmemiş kopyası (düzey değişince ve duraklatmada kullanılır).
+    ham: Vec<i16>,
     /// Başlangıçtan beri yazılan ve çalınan kare sayısı.
     yazilan: u64,
     calinan: u64,
@@ -140,11 +178,10 @@ fn yol_ac(h: &mut Hat, nid: u32, afg_cikis: u32, derinlik: u32) -> Option<u32> {
     let cikis_yuk = if ozellik & 0x8 != 0 { h.deger(nid, 0x12) } else { afg_cikis };
     h.verb(nid, 0x705, 0); // güç D0
     if tur == 0 {
-        // DAC: güvenli düzey için 0 dB'nin yaklaşık 9 dB altı
+        // DAC 0 dB (yükseltme yok)
         if ozellik & 0x4 != 0 {
             let sifir = cikis_yuk & 0x7F;
-            let adim = (((cikis_yuk >> 16) & 0x7F) + 1) * 25; // yüzde bir dB
-            h.verb4(nid, 0x3, 0xB000 | sifir.saturating_sub(900 / adim));
+            h.verb4(nid, 0x3, 0xB000 | sifir); // 0 dB; düzey yazılımda ayarlanır
         }
         return Some(nid);
     }
@@ -313,7 +350,7 @@ fn kur(esleyici: &mut impl Mapper<Size4KiB>, ayirici: &mut KareAyirici, ofset: V
     y16(akis + 0x0C, 1);
     y16(akis + 0x12, 0x0011);
     y8(akis + 2, 0x10); // akış numarası 1
-    *KART.lock() = Some(Kart { akis, halka: unsafe { sanal.add(3 * 4096) } as *mut i16, yazilan: 0, calinan: 0, gercek: 0, gercek_bas: 0, son_yer: 0 });
+    *KART.lock() = Some(Kart { akis, halka: unsafe { sanal.add(3 * 4096) } as *mut i16, ham: alloc::vec![0i16; HALKA / 2], yazilan: 0, calinan: 0, gercek: 0, gercek_bas: 0, son_yer: 0 });
     Ok(cikis)
 }
 
@@ -345,6 +382,8 @@ impl Kart {
                 write_volatile(self.halka.add(o / 2), 0);
                 write_volatile(self.halka.add(o / 2 + 1), 0);
             }
+            self.ham[o / 2] = 0;
+            self.ham[o / 2 + 1] = 0;
             o = (o + 4) % HALKA;
         }
         self.son_yer = o as u32;
@@ -388,9 +427,11 @@ pub fn yaz(pcm: &[i16]) -> usize {
     let n = (pcm.len() / 2).min(bos);
     for i in 0..n {
         let o = ((k.yazilan + i as u64) % HALKA_KARE) as usize * 2;
+        k.ham[o] = pcm[2 * i];
+        k.ham[o + 1] = pcm[2 * i + 1];
         unsafe {
-            write_volatile(k.halka.add(o), pcm[2 * i]);
-            write_volatile(k.halka.add(o + 1), pcm[2 * i + 1]);
+            write_volatile(k.halka.add(o), olcekle(pcm[2 * i]));
+            write_volatile(k.halka.add(o + 1), olcekle(pcm[2 * i + 1]));
         }
     }
     k.yazilan += n as u64;
@@ -413,8 +454,47 @@ pub fn sifirla() {
     for i in 0..HALKA / 2 {
         unsafe { write_volatile(k.halka.add(i), 0) };
     }
+    k.ham.fill(0);
     // donanım konumu sıfırlanmaz: yazma bundan sonraki konumdan sürer
     k.son_yer = o32(k.akis + 0x04) % HALKA as u32 & !3;
     k.calinan = (k.son_yer / 4) as u64;
     k.yazilan = k.calinan;
+}
+
+/// Henüz çalınmamış sesi yeni düzeyle yeniden yazar.
+fn yeniden_olcekle() {
+    let mut k = KART.lock();
+    let Some(k) = k.as_mut() else { return };
+    k.guncelle();
+    for i in (k.calinan + DEGISMEZ)..k.yazilan {
+        let o = (i % HALKA_KARE) as usize * 2;
+        unsafe {
+            write_volatile(k.halka.add(o), olcekle(k.ham[o]));
+            write_volatile(k.halka.add(o + 1), olcekle(k.ham[o + 1]));
+        }
+    }
+}
+
+/// Duraklatma: henüz çalınmamış sesi halkadan geri alır (akış sessizlik çalarak sürer). Sürdürürken dönen örnekler
+/// yeniden `yaz`ılır; böylece hiç ses kaybolmaz. Akışı durdurup başlatmak bazı donanımlarda eldeki sesi düşürür.
+pub fn geri_al() -> Vec<i16> {
+    let mut v = Vec::new();
+    let mut k = KART.lock();
+    let Some(k) = k.as_mut() else { return v };
+    k.guncelle();
+    let bas = (k.calinan + DEGISMEZ).max(k.gercek_bas);
+    if bas >= k.yazilan {
+        return v;
+    }
+    for i in bas..k.yazilan {
+        let o = (i % HALKA_KARE) as usize * 2;
+        v.extend_from_slice(&k.ham[o..o + 2]);
+        k.ham[o..o + 2].fill(0);
+        unsafe {
+            write_volatile(k.halka.add(o), 0);
+            write_volatile(k.halka.add(o + 1), 0);
+        }
+    }
+    k.yazilan = bas;
+    v
 }
