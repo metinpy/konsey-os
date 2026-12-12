@@ -10,6 +10,6 @@ for b in 256 64 24; do
   rsvg-convert -w $b -h $b "$KAYNAK/konseyos-logo.svg" -o /tmp/logo$b.png
   convert /tmp/logo$b.png -background none -depth 8 rgba:"$OUT/logo_$b.rgba"
 done
-rsvg-convert -w 1280 -h 720 "$KAYNAK/konseyos-wallpaper.svg" -o /tmp/duvar.png
-convert /tmp/duvar.png -background black -alpha remove -alpha off -depth 8 rgb:"$OUT/duvar_1280x720.rgb"
+rsvg-convert -w 1920 -h 1080 "$KAYNAK/konseyos-wallpaper.svg" -o /tmp/duvar.png
+convert /tmp/duvar.png -background black -alpha remove -alpha off -depth 8 rgb:"$OUT/duvar_1920x1080.rgb"
 ls -la "$OUT"

@@ -153,3 +153,7 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 
 - Çerçeve belleği PAT ile yazma birleştirme kipine alındı (yalnızca ekran eşlemesi). Açılışta tam kare kopyası önce ve sonra ölçülüp günlüğe yazılır. QEMU'da açılış sınaması geçti (1920x1080: 2345 -> 1558 bin çevrim); gerçek donanımdaki kazanç HENÜZ ölçülmedi.
 
+## Güncelleme 14: görüntü netliği
+
+- Önyükleyiciden en az 1920x1080 istenir (istenmezse donanım yazılımının düşük kipi kalıp panele geriliyordu). Duvar kâğıdı 1920x1080; logo, resim, büyütülmüş yazı, halka/çapraz ikon şekilleri ve fare imleci yumuşatmalı çizilir. QEMU'da (2560x1600 kipi) görsel olarak denetlendi; gerçek makinede hangi kipin seçildiği HENÜZ görülmedi.
+

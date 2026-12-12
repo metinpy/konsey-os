@@ -58,7 +58,7 @@ pub fn coz(veri: &[u8], zemin: u32) -> Option<Resim> {
     kucult(g, y, &pikseller, zemin)
 }
 
-/// En boy oranını koruyarak kutuya sığdırır (en yakın komşu); büyütmez.
+/// En boy oranını koruyarak kutuya sığdırır (alan ortalaması); büyütmez.
 fn kucult(g: usize, y: usize, p: &[u8], zemin: u32) -> Option<Resim> {
     let kanal = p.len() / (g * y);
     if !(1..=4).contains(&kanal) || p.len() != g * y * kanal {
@@ -76,16 +76,28 @@ fn kucult(g: usize, y: usize, p: &[u8], zemin: u32) -> Option<Resim> {
     let z = [(zemin >> 16) as u8, (zemin >> 8) as u8, zemin as u8];
     let mut rgb = Vec::with_capacity(hg * hy * 3);
     for j in 0..hy {
+        let (y0, y1) = (j * y / hy, ((j + 1) * y / hy).max(j * y / hy + 1));
         for i in 0..hg {
-            let k = &p[((j * y / hy) * g + i * g / hg) * kanal..][..kanal];
-            let (renk, a) = match kanal {
-                1 => ([k[0], k[0], k[0]], 255),
-                2 => ([k[0], k[0], k[0]], k[1]),
-                3 => ([k[0], k[1], k[2]], 255),
-                _ => ([k[0], k[1], k[2]], k[3]),
-            };
-            for c in 0..3 {
-                rgb.push(((renk[c] as u32 * a as u32 + z[c] as u32 * (255 - a as u32)) / 255) as u8);
+            let (x0, x1) = (i * g / hg, ((i + 1) * g / hg).max(i * g / hg + 1));
+            // hedef pikselin kapladığı kaynak alanının ortalaması (saydamlık zemine karıştırılarak)
+            let mut t = [0u64; 3];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let k = &p[(sy * g + sx) * kanal..][..kanal];
+                    let (renk, a) = match kanal {
+                        1 => ([k[0], k[0], k[0]], 255),
+                        2 => ([k[0], k[0], k[0]], k[1]),
+                        3 => ([k[0], k[1], k[2]], 255),
+                        _ => ([k[0], k[1], k[2]], k[3]),
+                    };
+                    for c in 0..3 {
+                        t[c] += ((renk[c] as u32 * a as u32 + z[c] as u32 * (255 - a as u32)) / 255) as u64;
+                    }
+                }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as u64;
+            for c in t {
+                rgb.push((c / n) as u8);
             }
         }
     }

@@ -4,6 +4,16 @@
 //! - uefi.img : UEFI ile açılır (modern bilgisayarlar). USB belleğe doğrudan yazılabilir (GPT + EFI sistem bölümü).
 use std::{env, path::PathBuf, process};
 
+/// Ekranın gerçek çözünürlüğünde açılmak için istenen kip. İstenmezse donanım yazılımının o an açık olan kipi
+/// (çoğunlukla 800x600 ya da 1024x768) kalır ve görüntü panele gerilerek bulanık/pikselli görünür.
+/// Bu boyutta kip yoksa önyükleyici mevcut kipi kullanır.
+fn acilis_ayari() -> bootloader::BootConfig {
+    let mut a = bootloader::BootConfig::default();
+    a.frame_buffer.minimum_framebuffer_width = Some(1920);
+    a.frame_buffer.minimum_framebuffer_height = Some(1080);
+    a
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let (Some(kernel), Some(bios)) = (args.next(), args.next()) else {
@@ -14,7 +24,7 @@ fn main() {
     let kernel = PathBuf::from(kernel);
 
     let bios = PathBuf::from(bios);
-    if let Err(e) = bootloader::BiosBoot::new(&kernel).create_disk_image(&bios) {
+    if let Err(e) = bootloader::BiosBoot::new(&kernel).set_boot_config(&acilis_ayari()).create_disk_image(&bios) {
         eprintln!("BIOS imajı oluşturulamadı: {e:#}");
         process::exit(1);
     }
@@ -22,7 +32,7 @@ fn main() {
 
     if let Some(uefi) = uefi {
         let uefi = PathBuf::from(uefi);
-        if let Err(e) = bootloader::UefiBoot::new(&kernel).create_disk_image(&uefi) {
+        if let Err(e) = bootloader::UefiBoot::new(&kernel).set_boot_config(&acilis_ayari()).create_disk_image(&uefi) {
             eprintln!("UEFI imajı oluşturulamadı: {e:#}");
             process::exit(1);
         }

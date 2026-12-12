@@ -10,7 +10,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use bootloader_api::info::{FrameBuffer, FrameBufferInfo, PixelFormat};
 use core::fmt;
-use crate::grafik::{Kirli, Tuval};
+use crate::grafik::{cokgen_icinde, karistir, Kirli, Tuval};
 use noto_sans_mono_bitmap::{get_raster_width, FontWeight, RasterHeight};
 use spin::Mutex;
 
@@ -70,27 +70,27 @@ pub struct Ekran {
     fare_kayit: [u32; 24 * 38],
 }
 
-const IMLEC: [&str; 19] = [
-    "X           ",
-    "XX          ",
-    "X.X         ",
-    "X..X        ",
-    "X...X       ",
-    "X....X      ",
-    "X.....X     ",
-    "X......X    ",
-    "X.......X   ",
-    "X........X  ",
-    "X.....XXXXX ",
-    "X..X..X     ",
-    "X.X X..X    ",
-    "XX  X..X    ",
-    "X    X..X   ",
-    "     X..X   ",
-    "      X..X  ",
-    "      X..X  ",
-    "       XX   ",
-];
+/// İmlecin dış (koyu) ve iç (beyaz) çokgenleri; 16 birim = 1 piksel (ölçek 1'de).
+const IMLEC_DIS: [(isize, isize); 7] = [(0, 0), (0, 272), (68, 212), (112, 304), (160, 284), (118, 196), (192, 192)];
+const IMLEC_IC: [(isize, isize); 7] = [(18, 42), (18, 228), (73, 178), (122, 278), (135, 272), (87, 170), (148, 170)];
+
+/// İmlecin (dx,dy) pikselindeki kapsama (0..16) ve rengi.
+fn imlec_pikseli(dx: usize, dy: usize, olcek: usize) -> (u32, u32) {
+    let (mut dis, mut ic) = (0u32, 0u32);
+    for sy in 0..4 {
+        for sx in 0..4 {
+            let x = ((dx * 16 + 4 * sx + 2) / olcek) as isize;
+            let y = ((dy * 16 + 4 * sy + 2) / olcek) as isize;
+            if cokgen_icinde(&IMLEC_DIS, x, y) {
+                dis += 1;
+                if cokgen_icinde(&IMLEC_IC, x, y) {
+                    ic += 1;
+                }
+            }
+        }
+    }
+    (dis, if dis == 0 { 0 } else { karistir(0x04120d, 0xffffff, ic * 255 / dis) })
+}
 const IMLEC_G: usize = 12;
 const IMLEC_Y: usize = 19;
 
@@ -573,18 +573,18 @@ impl Ekran {
         };
         let mut t = Tuval { tampon, bilgi: self.bilgi, kirli: &mut self.kirli };
         for dy in 0..IMLEC_Y * o {
-            let satir = IMLEC[dy / o].as_bytes();
             for dx in 0..IMLEC_G * o {
                 let (px, py) = (fx + dx, fy + dy);
                 if px >= w || py >= h {
                     continue;
                 }
-                let ch = satir[dx / o];
-                if ch == b' ' {
+                let (kapsama, renk) = imlec_pikseli(dx, dy, o);
+                if kapsama == 0 {
                     continue;
                 }
-                self.fare_kayit[dy * 24 + dx] = t.oku(px, py);
-                t.nokta(px, py, if ch == b'X' { 0x04120d } else { 0xffffff });
+                let alttaki = t.oku(px, py);
+                self.fare_kayit[dy * 24 + dx] = alttaki;
+                t.nokta(px, py, karistir(alttaki, renk, kapsama * 255 / 16));
             }
         }
         self.fare_gorunur = true;
@@ -609,10 +609,9 @@ impl Ekran {
         };
         let mut t = Tuval { tampon, bilgi: self.bilgi, kirli: &mut self.kirli };
         for dy in 0..IMLEC_Y * o {
-            let satir = IMLEC[dy / o].as_bytes();
             for dx in 0..IMLEC_G * o {
                 let (px, py) = (fx + dx, fy + dy);
-                if px >= w || py >= h || satir[dx / o] == b' ' {
+                if px >= w || py >= h || imlec_pikseli(dx, dy, o).0 == 0 {
                     continue;
                 }
                 t.nokta(px, py, self.fare_kayit[dy * 24 + dx]);

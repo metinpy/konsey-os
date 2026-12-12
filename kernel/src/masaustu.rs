@@ -306,10 +306,6 @@ fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
     let beyaz = 0xffffff;
     t.yuvarlak(x, y, 40 * o, 40 * o, 10 * o, ust, alt, 255);
     let (mx, my) = (x + 20 * o, y + 20 * o);
-    let halka = |t: &mut Tuval, mx: usize, my: usize, r: usize, kalinlik: usize, renk: u32, ic: u32| {
-        t.daire(mx, my, r, renk);
-        t.daire(mx, my, r - kalinlik, ic);
-    };
     match eylem {
         Eylem::Pencere(PTur::Hakkinda) => t.rgba(x + 4 * o, y + 4 * o, LOGO_64, 64, 64, 32 * o, 32 * o),
         Eylem::Pencere(PTur::Kabuk) => {
@@ -319,11 +315,9 @@ fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
         Eylem::Pencere(PTur::Tarayici) => {
             // pusula
             t.daire(mx, my, 15 * o, beyaz);
-            for i in 0..10 * o {
-                let kalin = (10 * o - i) / 2 + o;
-                t.dikdortgen(mx + i, my - i - o, kalin, 2 * o, 0xe5483b);
-                t.dikdortgen((mx - i).saturating_sub(kalin), my + i - o, kalin, 2 * o, 0x5a6b78);
-            }
+            let k = |dx: isize, dy: isize| ((mx as isize + dx * o as isize) * 16, (my as isize + dy * o as isize) * 16);
+            t.cokgen(&[k(9, -9), k(3, 3), k(-3, -3)], 0xe5483b);
+            t.cokgen(&[k(-9, 9), k(-3, -3), k(3, 3)], 0x5a6b78);
             t.daire(mx, my, 2 * o, 0x33424d);
         }
         Eylem::Pencere(PTur::Sistem) => {
@@ -338,21 +332,20 @@ fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
             t.yazi(mx - Tuval::yazi_genislik("?", 2 * o) / 2, my - 16 * o, "?", beyaz, 2 * o);
         }
         Eylem::Komut("baglan") => {
-            halka(t, mx, my, 14 * o, 2 * o, beyaz, zemin);
-            halka(t, mx, my, 9 * o, 2 * o, beyaz, zemin);
+            t.halka(mx, my, 14 * o, 2 * o, beyaz, |_, _| false);
+            t.halka(mx, my, 9 * o, 2 * o, beyaz, |_, _| false);
             t.daire(mx, my, 3 * o, beyaz);
         }
         Eylem::Komut("ip") => {
-            halka(t, mx, my, 13 * o, 2 * o, beyaz, zemin);
+            t.halka(mx, my, 13 * o, 2 * o, beyaz, |_, _| false);
             t.yuvarlak(mx - 6 * o, my - 13 * o, 12 * o, 26 * o, 6 * o, beyaz, beyaz, 255);
             t.yuvarlak(mx - 4 * o, my - 11 * o, 8 * o, 22 * o, 4 * o, zemin, zemin, 255);
             t.dikdortgen(mx - 12 * o, my - o, 24 * o, 2 * o, beyaz);
         }
         Eylem::Onek("ara ") => {
-            halka(t, mx - 3 * o, my - 3 * o, 10 * o, 3 * o, beyaz, zemin);
-            for i in 0..9 * o {
-                t.dikdortgen(mx + 3 * o + i, my + 3 * o + i, 3 * o, 3 * o, beyaz);
-            }
+            t.halka(mx - 3 * o, my - 3 * o, 10 * o, 3 * o, beyaz, |_, _| false);
+            let k = |dx: isize, dy: isize| ((mx as isize + dx * o as isize) * 16, (my as isize + dy * o as isize) * 16);
+            t.cokgen(&[k(5, 2), k(14, 11), k(11, 14), k(2, 5)], beyaz);
         }
         Eylem::Onek(_) => {
             t.yuvarlak(x + 9 * o, y + 6 * o, 22 * o, 28 * o, 3 * o, 0xffffff, 0xf0f5f3, 255);
@@ -370,15 +363,14 @@ fn ikon_ciz(t: &mut Tuval, o: usize, x: usize, y: usize, eylem: Eylem) {
             }
         }
         Eylem::Yeniden => {
-            halka(t, mx, my, 12 * o, 3 * o, beyaz, zemin);
-            t.dikdortgen(mx + 3 * o, my - 13 * o, 11 * o, 10 * o, zemin);
-            for i in 0..8 * o {
-                t.dikdortgen(mx + 4 * o + i / 2, my - 7 * o + i, 8 * o - i, o, beyaz);
-            }
+            // sağ üst çeyrek açık (ok oraya gelir)
+            t.halka(mx, my, 12 * o, 3 * o, beyaz, |dx, dy| dx > 24 * o as isize && dy < -(24 * o as isize));
+            let k = |dx: isize, dy: isize| ((mx as isize + dx * o as isize) * 16, (my as isize + dy * o as isize) * 16);
+            t.cokgen(&[k(3, -8), k(13, -8), k(9, 0)], beyaz);
         }
         Eylem::Kapat => {
-            halka(t, mx, my + o, 12 * o, 3 * o, beyaz, zemin);
-            t.dikdortgen(mx - 5 * o, my - 12 * o, 10 * o, 9 * o, zemin);
+            // üstte güç çizgisi için boşluk
+            t.halka(mx, my + o, 12 * o, 3 * o, beyaz, |dx, dy| dy < 0 && dx.unsigned_abs() < 40 * o);
             t.dikdortgen(mx - o - o / 2, my - 13 * o, 3 * o, 13 * o, beyaz);
         }
     }

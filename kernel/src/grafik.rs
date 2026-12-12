@@ -8,9 +8,9 @@ use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeig
 pub static LOGO_256: &[u8] = include_bytes!("../varlik/logo_256.rgba");
 pub static LOGO_64: &[u8] = include_bytes!("../varlik/logo_64.rgba");
 pub static LOGO_24: &[u8] = include_bytes!("../varlik/logo_24.rgba");
-pub static DUVAR: &[u8] = include_bytes!("../varlik/duvar_1280x720.rgb");
-pub const DUVAR_G: usize = 1280;
-pub const DUVAR_Y: usize = 720;
+pub static DUVAR: &[u8] = include_bytes!("../varlik/duvar_1920x1080.rgb");
+pub const DUVAR_G: usize = 1920;
+pub const DUVAR_Y: usize = 1080;
 
 /// Noto Sans Mono'dan üretilen ek harfler (Yunan, Kiril, Vietnamca, noktalama): `ek_yazi_uret.py`.
 static EK_YAZI: &[u8] = include_bytes!("../varlik/ek_yazi.bin");
@@ -262,9 +262,19 @@ impl<'a> Tuval<'a> {
             if yy < ust as isize || yy >= alt as isize {
                 continue;
             }
+            // piksel merkezlerine göre kaynak konumu (8 kesir bitli)
+            let v = (((2 * j + 1) * 128) / olcek).saturating_sub(128).min((h - 1) * 256);
+            let (sy, fy) = (v >> 8, (v & 255) as u32);
             for i in 0..(g * olcek).min(en_cok_g) {
-                let p = &rgb_[(j / olcek * g + i / olcek) * 3..][..3];
-                self.nokta(x + i, yy as usize, (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32);
+                let u = (((2 * i + 1) * 128) / olcek).saturating_sub(128).min((g - 1) * 256);
+                let (sx, fx) = (u >> 8, (u & 255) as u32);
+                let (sx2, sy2) = ((sx + 1).min(g - 1), (sy + 1).min(h - 1));
+                let k = |c: usize| {
+                    let a = rgb_[(sy * g + sx) * 3 + c] as u32 * (256 - fx) + rgb_[(sy * g + sx2) * 3 + c] as u32 * fx;
+                    let b = rgb_[(sy2 * g + sx) * 3 + c] as u32 * (256 - fx) + rgb_[(sy2 * g + sx2) * 3 + c] as u32 * fx;
+                    (a * (256 - fy) + b * fy) >> 16
+                };
+                self.nokta(x + i, yy as usize, k(0) << 16 | k(1) << 8 | k(2));
             }
         }
     }
@@ -295,30 +305,79 @@ impl<'a> Tuval<'a> {
         self.dikdortgen(x + g - r, y + r, r, h - 2 * r, c);
     }
 
-    /// RGBA (8 bit, düz alfa) bit eşlemi `hg`×`hy` boyutuna en yakın komşu ile ölçekleyip (x,y)'ye karıştırarak çizer.
+    /// RGBA (8 bit, düz alfa) bit eşlemi `hg`×`hy` boyutuna yumuşak ölçekleyip (x,y)'ye karıştırarak çizer:
+    /// her hedef pikselin kapladığı alandan 4x4 çift doğrusal örnek alınır (renkler alfayla ağırlıklı).
     pub fn rgba(&mut self, x: usize, y: usize, kaynak: &[u8], kg: usize, ky: usize, hg: usize, hy: usize) {
-        if hg == 0 || hy == 0 {
+        if hg == 0 || hy == 0 || kg == 0 || ky == 0 || kaynak.len() < kg * ky * 4 {
             return;
         }
+        // hedefin (2n+1)/8 noktasındaki kaynak konumu, 8 kesir bitli
+        let konum = |hedef: usize, n: usize, boy: usize, hboy: usize| {
+            (((hedef * 8 + 2 * n + 1) * boy * 32) / hboy).saturating_sub(128).min((boy - 1) * 256)
+        };
         for dy in 0..hy {
-            let sy = dy * ky / hy;
             for dx in 0..hg {
-                let sx = dx * kg / hg;
-                let i = (sy * kg + sx) * 4;
-                if i + 3 >= kaynak.len() {
-                    continue;
+                let mut t = [0u64; 4];
+                for n in 0..4 {
+                    let v = konum(dy, n, ky, hy);
+                    for m in 0..4 {
+                        let u = konum(dx, m, kg, hg);
+                        let (sx, sy, fx, fy) = (u >> 8, v >> 8, (u & 255) as u64, (v & 255) as u64);
+                        let (sx2, sy2) = ((sx + 1).min(kg - 1), (sy + 1).min(ky - 1));
+                        for (px, py, ag) in [
+                            (sx, sy, (256 - fx) * (256 - fy)),
+                            (sx2, sy, fx * (256 - fy)),
+                            (sx, sy2, (256 - fx) * fy),
+                            (sx2, sy2, fx * fy),
+                        ] {
+                            let p = &kaynak[(py * kg + px) * 4..][..4];
+                            let a = p[3] as u64 * ag;
+                            t[0] += p[0] as u64 * a;
+                            t[1] += p[1] as u64 * a;
+                            t[2] += p[2] as u64 * a;
+                            t[3] += a;
+                        }
+                    }
                 }
-                let a = kaynak[i + 3] as u32;
+                let a = (t[3] / (16 * 65536)) as u32;
                 if a == 0 {
                     continue;
                 }
-                let on = (kaynak[i] as u32) << 16 | (kaynak[i + 1] as u32) << 8 | kaynak[i + 2] as u32;
-                let renk = if a == 255 { on } else { karistir(self.oku(x + dx, y + dy), on, a) };
+                let on = ((t[0] / t[3]) as u32) << 16 | ((t[1] / t[3]) as u32) << 8 | (t[2] / t[3]) as u32;
+                let renk = if a >= 255 { on } else { karistir(self.oku(x + dx, y + dy), on, a) };
                 self.nokta(x + dx, y + dy, renk);
             }
         }
     }
 
+    /// Kenarları yumuşatılmış dolu çokgen. Köşeler piksel cinsinden, 16 kesirli birimdir (16 = bir piksel).
+    pub fn cokgen(&mut self, koseler: &[(isize, isize)], renk: u32) {
+        let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+            koseler.iter().map(|k| k.0).min(),
+            koseler.iter().map(|k| k.0).max(),
+            koseler.iter().map(|k| k.1).min(),
+            koseler.iter().map(|k| k.1).max(),
+        ) else {
+            return;
+        };
+        for y in (y0 / 16).max(0)..=y1 / 16 {
+            for x in (x0 / 16).max(0)..=x1 / 16 {
+                let mut icte = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        if cokgen_icinde(koseler, x * 16 + 4 * sx + 2, y * 16 + 4 * sy + 2) {
+                            icte += 1;
+                        }
+                    }
+                }
+                if icte > 0 {
+                    let (x, y) = (x as usize, y as usize);
+                    let c = if icte == 16 { renk } else { karistir(self.oku(x, y), renk, icte * 255 / 16) };
+                    self.nokta(x, y, c);
+                }
+            }
+        }
+    }
     /// Duvar kâğıdını (x,y,g,h) dikdörtgenine "kapla" (cover) kipinde çizer: oran korunur, taşan kısım kırpılır.
     /// `ekran_g/ekran_y`: tam ekran boyutu (kırpma/ölçek buna göre sabit kalsın, pencere taşınsa bile).
     pub fn duvar_kagidi(&mut self, x: usize, y: usize, g: usize, h: usize) {
@@ -336,20 +395,35 @@ impl<'a> Tuval<'a> {
         let bicim = self.bilgi.pixel_format;
         let g = g.min(ew.saturating_sub(x));
         let h = h.min(eh.saturating_sub(y));
-        // kaynak sütun eşlemesi her satırda aynıdır: bir kez hesaplanır (4K ekranda piksel başına bölme çok yavaş olurdu)
+        // kaynak sütun eşlemesi her satırda aynıdır: bir kez hesaplanır (4K ekranda piksel başına bölme çok yavaş olurdu).
+        // Konumlar 8 kesir bitlidir; ölçek 1 değilse dört komşu piksel karıştırılır (basamaklanma olmaz).
         self.kirli.ekle(x, y, g, h);
-        let sutun_tablosu: Vec<usize> = (0..g).map(|i| (ofs_x + (((x + i) << 16) / olcek)).min(DUVAR_G - 1)).collect();
+        let konum = |ofs: usize, hedef: usize, son: usize| ((ofs << 8) + (((hedef << 16) / olcek.max(1)) << 8)).min((son - 1) << 8);
+        let sutun_tablosu: Vec<usize> = (0..g).map(|i| konum(ofs_x, x + i, DUVAR_G)).collect();
         for yy in y..y + h {
-            let sy = (ofs_y + ((yy << 16) / olcek)).min(DUVAR_Y - 1);
-            let satir = &DUVAR[sy * DUVAR_G * 3..(sy + 1) * DUVAR_G * 3];
+            let v_konum = konum(ofs_y, yy, DUVAR_Y);
+            let (sy, ky) = (v_konum >> 8, (v_konum & 255) as u32);
+            let ust = &DUVAR[sy * DUVAR_G * 3..(sy + 1) * DUVAR_G * 3];
+            let sy2 = (sy + 1).min(DUVAR_Y - 1);
+            let alt = &DUVAR[sy2 * DUVAR_G * 3..(sy2 + 1) * DUVAR_G * 3];
             let ofs = (yy * stride + x) * bpp;
             if ofs + g * bpp > self.tampon.len() {
                 break;
             }
             let hedef = &mut self.tampon[ofs..ofs + g * bpp];
             for (i, p) in hedef.chunks_exact_mut(bpp).enumerate() {
-                let sx = sutun_tablosu[i];
-                let (r, gr, b) = (satir[sx * 3], satir[sx * 3 + 1], satir[sx * 3 + 2]);
+                let (sx, kx) = (sutun_tablosu[i] >> 8, (sutun_tablosu[i] & 255) as u32);
+                let (r, gr, b) = if kx == 0 && ky == 0 {
+                    (ust[sx * 3], ust[sx * 3 + 1], ust[sx * 3 + 2])
+                } else {
+                    let sx2 = (sx + 1).min(DUVAR_G - 1);
+                    let k = |c: usize| {
+                        let a = ust[sx * 3 + c] as u32 * (256 - kx) + ust[sx2 * 3 + c] as u32 * kx;
+                        let b = alt[sx * 3 + c] as u32 * (256 - kx) + alt[sx2 * 3 + c] as u32 * kx;
+                        ((a * (256 - ky) + b * ky) >> 16) as u8
+                    };
+                    (k(0), k(1), k(2))
+                };
                 let v: [u8; 4] = match bicim {
                     PixelFormat::Rgb => [r, gr, b, 0],
                     PixelFormat::Bgr => [b, gr, r, 0],
@@ -366,23 +440,78 @@ impl<'a> Tuval<'a> {
         let mut cx = x;
         for ch in metin.chars() {
             if let Some(r) = harf(ch) {
-                for (dy, satir) in r.iter().enumerate() {
-                    for (dx, &v) in satir.iter().enumerate() {
-                        if v < 24 {
-                            continue;
-                        }
-                        let c = if v >= 200 { renk } else { karistir(self.oku(cx + dx * olcek, y + dy * olcek), renk, v as u32) };
-                        if olcek == 1 {
+                if olcek <= 1 {
+                    for (dy, satir) in r.iter().enumerate() {
+                        for (dx, &v) in satir.iter().enumerate() {
+                            if v < 24 {
+                                continue;
+                            }
+                            let c = if v >= 200 { renk } else { karistir(self.oku(cx + dx, y + dy), renk, v as u32) };
                             self.nokta(cx + dx, y + dy, c);
-                        } else {
-                            self.dikdortgen(cx + dx * olcek, y + dy * olcek, olcek, olcek, c);
                         }
                     }
+                } else {
+                    self.buyuk_harf(cx, y, &r, renk, olcek);
                 }
             }
             cx += hg * olcek;
         }
         cx - x
+    }
+
+    /// Büyütülmüş harf: komşu pikseller arasında yumuşak geçiş yapılır (kare kare büyüme olmaz), ardından kenar
+    /// geçişi daraltılır (bulanık görünmesin).
+    fn buyuk_harf(&mut self, x: usize, y: usize, r: &Harf, renk: u32, olcek: usize) {
+        let al = |sx: isize, sy: isize| -> i32 {
+            if sx < 0 || sy < 0 || sx >= 7 || sy >= 16 {
+                0
+            } else {
+                r[sy as usize][sx as usize] as i32
+            }
+        };
+        for hy in 0..16 * olcek {
+            // hedef piksel merkezinin kaynaktaki yeri, 8 kesir bitli
+            let v = ((2 * hy + 1) * 128 / olcek) as isize - 128;
+            let (sy, fy) = (v >> 8, (v & 255) as i32);
+            for hx in 0..7 * olcek {
+                let u = ((2 * hx + 1) * 128 / olcek) as isize - 128;
+                let (sx, fx) = (u >> 8, (u & 255) as i32);
+                let ust = al(sx, sy) * (256 - fx) + al(sx + 1, sy) * fx;
+                let alt = al(sx, sy + 1) * (256 - fx) + al(sx + 1, sy + 1) * fx;
+                let a = (ust * (256 - fy) + alt * fy) >> 16;
+                let a = ((a - 96) * (olcek as i32 + 1) / 2 + 128).clamp(0, 255) as u32;
+                if a == 0 {
+                    continue;
+                }
+                let c = if a == 255 { renk } else { karistir(self.oku(x + hx, y + hy), renk, a) };
+                self.nokta(x + hx, y + hy, c);
+            }
+        }
+    }
+
+    /// Kenarları yumuşatılmış halka (yalnızca çember şeridi boyanır, içi alttaki görüntü olarak kalır).
+    /// `acik(dx, dy)`: merkeze göre (8'de bir piksel) bu nokta boşluk mu.
+    pub fn halka(&mut self, mx: usize, my: usize, r: usize, kalinlik: usize, renk: u32, acik: impl Fn(isize, isize) -> bool) {
+        let (dis, ic) = ((8 * r as isize).pow(2), (8 * r.saturating_sub(kalinlik) as isize).pow(2));
+        for y in my.saturating_sub(r)..my + r {
+            for x in mx.saturating_sub(r)..mx + r {
+                let mut n = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let dx = (x as isize - mx as isize) * 8 + 2 * sx + 1;
+                        let dy = (y as isize - my as isize) * 8 + 2 * sy + 1;
+                        let u = dx * dx + dy * dy;
+                        if u <= dis && u >= ic && !acik(dx, dy) {
+                            n += 1;
+                        }
+                    }
+                }
+                if n > 0 {
+                    let c = if n == 16 { renk } else { karistir(self.oku(x, y), renk, n * 255 / 16) };
+                    self.nokta(x, y, c);
+                }
+            }
+        }
     }
 
     pub fn yazi_genislik(metin: &str, olcek: usize) -> usize {
@@ -408,4 +537,22 @@ fn isqrt(n: usize) -> usize {
         y = (x + n / x) / 2;
     }
     x
+}
+
+/// Nokta çokgenin içinde mi (tek-çift kuralı).
+pub fn cokgen_icinde(koseler: &[(isize, isize)], x: isize, y: isize) -> bool {
+    let mut icte = false;
+    let mut j = koseler.len() - 1;
+    for i in 0..koseler.len() {
+        let ((ax, ay), (bx, by)) = (koseler[i], koseler[j]);
+        if (ay > y) != (by > y) {
+            let sol = (x - ax) * (by - ay);
+            let sag = (bx - ax) * (y - ay);
+            if (by > ay && sol < sag) || (by < ay && sol > sag) {
+                icte = !icte;
+            }
+        }
+        j = i;
+    }
+    icte
 }
