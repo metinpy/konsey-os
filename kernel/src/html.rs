@@ -2,6 +2,7 @@
 //! BİLİNÇLİ SINIRLAR: CSS, JavaScript, formlar, çerçeveler, tablo düzeni yok; yalnızca okunabilir metin ve bağlantılar.
 //! Script/style içeriği atılır, görseller alt metniyle gösterilir. Bu, tarayıcı değil, güvenli bir metin görüntüleyicidir:
 //! sayfadan kod çalıştırılmaz, alt kaynak (görsel/CSS/JS) yüklenmez (parmak izi ve sızıntı yüzeyini küçük tutar).
+use crate::css::{renk_coz, OgeKimlik, Stil};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -24,6 +25,8 @@ pub struct Sayfa {
     /// Sayfanın kendi zemin ve yazı rengi (yalnızca `body`/`html` kuralından).
     pub zemin: Option<u32>,
     pub yazi: Option<u32>,
+    /// Satır içi renk işaretlerinin başvurduğu renkler.
+    pub renkler: Vec<u32>,
 }
 
 pub struct ResimBilgi {
@@ -70,6 +73,33 @@ fn varlik_coz(ad: &str) -> Option<char> {
             char::from_u32(kod)
         }
     }
+}
+
+/// Değersiz de olabilen öznitelik var mı (`hidden`, `open`).
+fn oznitelik_var(t: &str, ad: &str) -> bool {
+    let mut tirnak = None;
+    let mut sozcuk = String::new();
+    let mut ilk = true;
+    for c in t.chars().chain(core::iter::once(' ')) {
+        match tirnak {
+            Some(q) => {
+                if c == q {
+                    tirnak = None;
+                }
+            }
+            None if c == '"' || c == '\'' => tirnak = Some(c),
+            None if c.is_whitespace() || c == '=' || c == '/' => {
+                if !sozcuk.is_empty() {
+                    if !core::mem::take(&mut ilk) && sozcuk.eq_ignore_ascii_case(ad) {
+                        return true;
+                    }
+                    sozcuk.clear();
+                }
+            }
+            None => sozcuk.push(c),
+        }
+    }
+    false
 }
 
 /// `&amp;` gibi varlıkları çözer.
@@ -142,12 +172,12 @@ const BLOK: &[&str] = &[
 
 /// HTML'i metne çevirir. `genislik`: satır kaydırma sütunu.
 pub fn metne_cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>) -> Sayfa {
-    cevir(html, genislik, taban, false, false)
+    cevir(html, genislik, taban, false, false, &[])
 }
 
 /// Tarayıcı penceresi için: "[n]" yerine bağlantının başına ve sonuna görünmez işaret karakteri koyar.
-pub fn metne_cevir_isaretli(html: &str, genislik: usize, taban: Option<(&str, &str)>, resimli: bool) -> Sayfa {
-    cevir(html, genislik, taban, true, resimli)
+pub fn metne_cevir_isaretli(html: &str, genislik: usize, taban: Option<(&str, &str)>, resimli: bool, dis: &[(String, String)]) -> Sayfa {
+    cevir(html, genislik, taban, true, resimli, dis)
 }
 
 const ISARET_SON: char = '\u{E001}';
@@ -173,7 +203,16 @@ pub enum Isaret {
     KalinBas,
     KalinSon,
     Resim(usize),
+    /// Bundan sonraki yazının rengi (`renkler` sırası); `None` sayfanın rengi.
+    Renk(Option<usize>),
+    /// Bundan sonraki blok zemini.
+    Zemin(Option<usize>),
 }
+
+const RENK_YOK: char = '\u{E0FE}';
+const ZEMIN_YOK: char = '\u{E0FF}';
+const RENK_BAS: u32 = 0xE100;
+const ZEMIN_BAS: u32 = 0xE200;
 
 /// İşaret karakteri mi? Sıradan karakterlerde `None`.
 pub fn isaret_coz(c: char) -> Option<Isaret> {
@@ -185,8 +224,16 @@ pub fn isaret_coz(c: char) -> Option<Isaret> {
         ORTA_SON => Some(Isaret::OrtaSon),
         KALIN_BAS => Some(Isaret::KalinBas),
         KALIN_SON => Some(Isaret::KalinSon),
+        RENK_YOK => Some(Isaret::Renk(None)),
+        ZEMIN_YOK => Some(Isaret::Zemin(None)),
         _ => {
             let v = c as u32;
+            if (RENK_BAS..RENK_BAS + 256).contains(&v) {
+                return Some(Isaret::Renk(Some((v - RENK_BAS) as usize)));
+            }
+            if (ZEMIN_BAS..ZEMIN_BAS + 256).contains(&v) {
+                return Some(Isaret::Zemin(Some((v - ZEMIN_BAS) as usize)));
+            }
             if (RESIM_BAS..RESIM_BAS + EN_COK_RESIM as u32).contains(&v) {
                 return Some(Isaret::Resim((v - RESIM_BAS) as usize));
             }
@@ -201,7 +248,113 @@ fn isaret_bas(cikti: &mut String, kod: usize) {
     }
 }
 
-fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: bool, resimli: bool) -> Sayfa {
+struct Oge {
+    k: OgeKimlik,
+    gizli: bool,
+    renk: Option<usize>,
+    zemin: Option<usize>,
+}
+
+/// İçeriği ve kapanışı olmayan öğeler.
+const BOS_OGE: [&str; 14] = ["br", "img", "input", "meta", "link", "hr", "source", "area", "base", "col", "embed", "wbr", "track", "param"];
+
+/// Etiketin bittiği `>` konumu (tırnak içindekiler sayılmaz).
+fn etiket_sonu(b: &[u8], bas: usize) -> usize {
+    let mut j = bas;
+    let mut tirnak: Option<u8> = None;
+    while j < b.len() {
+        match (tirnak, b[j]) {
+            (None, b'>') => break,
+            (None, q @ (b'"' | b'\'')) => tirnak = Some(q),
+            (Some(q), c) if c == q => tirnak = None,
+            _ => {}
+        }
+        j += 1;
+    }
+    j
+}
+
+/// Belgedeki stil kaynakları, sırayla: `Ok(adres)` dış dosya, `Err(metin)` `<style>` içeriği.
+fn stiller<'a>(html: &'a str, taban: Option<(&str, &str)>) -> Vec<Result<String, &'a str>> {
+    let mut v = Vec::new();
+    let b = html.as_bytes();
+    let mut i = 0;
+    while let Some(k) = html[i..].find('<') {
+        i += k;
+        if html[i..].starts_with("<!--") {
+            i = html[i..].find("-->").map(|j| i + j + 3).unwrap_or(b.len());
+            continue;
+        }
+        let j = etiket_sonu(b, i + 1);
+        let etiket = &html[i + 1..j.min(b.len())];
+        i = (j + 1).min(b.len());
+        let (ad, kapanis) = etiket_adi(etiket);
+        if kapanis {
+            continue;
+        }
+        let yazdirma = || oznitelik(etiket, "media").is_some_and(|m| m.trim().eq_ignore_ascii_case("print"));
+        match ad.as_str() {
+            "script" | "style" => {
+                let son = bul_kapanis(&b[i..], &ad).map(|k| i + k).unwrap_or(b.len());
+                if ad == "style" && !yazdirma() {
+                    v.push(Err(&html[i..son]));
+                }
+                i = son;
+            }
+            "link" => {
+                let rel = oznitelik(etiket, "rel").unwrap_or_default().to_ascii_lowercase();
+                if rel.split_whitespace().any(|r| r == "stylesheet") && !rel.contains("alternate") && !yazdirma() {
+                    let href = oznitelik(etiket, "href").unwrap_or_default();
+                    if let Some(u) = taban.and_then(|(host, yol)| url_coz(host, yol, &varliklari_coz(href.trim()))) {
+                        v.push(Ok(u));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// `</ad` konumu (büyük/küçük harf fark etmez).
+fn bul_kapanis(b: &[u8], ad: &str) -> Option<usize> {
+    let a = ad.as_bytes();
+    (0..b.len().saturating_sub(a.len() + 1)).find(|&i| b[i] == b'<' && b[i + 1] == b'/' && b[i + 2..i + 2 + a.len()].eq_ignore_ascii_case(a))
+}
+
+/// Sayfanın istediği dış stil dosyalarının adresleri.
+pub fn stil_adresleri(html: &str, taban: (&str, &str)) -> Vec<String> {
+    stiller(html, Some(taban)).into_iter().filter_map(Result::ok).collect()
+}
+
+fn palet_sirasi(renkler: &mut Vec<u32>, renk: u32) -> Option<usize> {
+    if let Some(i) = renkler.iter().position(|&r| r == renk) {
+        return Some(i);
+    }
+    if renkler.len() >= 256 {
+        return None;
+    }
+    renkler.push(renk);
+    Some(renkler.len() - 1)
+}
+
+fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: bool, resimli: bool, dis: &[(String, String)]) -> Sayfa {
+    let mut stil = Stil::default();
+    if isaretli {
+        for k in stiller(html, taban) {
+            match k {
+                Ok(u) => {
+                    if let Some(d) = dis.iter().find(|d| d.0 == u) {
+                        stil.ekle(&d.1);
+                    }
+                }
+                Err(m) => stil.ekle(m),
+            }
+        }
+    }
+    let mut yigin: Vec<Oge> = Vec::new();
+    let mut renkler: Vec<u32> = Vec::new();
+    let (mut son_renk, mut son_zemin): (Option<usize>, Option<usize>) = (None, None);
     let mut cikti = String::new();
     let mut baslik = String::new();
     let mut baglantilar: Vec<String> = Vec::new();
@@ -251,6 +404,80 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                 }
                 continue;
             }
+            // öğe yığını: stil hesabı ve gizli alt ağaçlar
+            let mut css_orta = false;
+            if isaretli && !ad.is_empty() && !ad.starts_with('!') {
+                if kapanis {
+                    if let Some(p) = yigin.iter().rposition(|o| o.k.ad == ad) {
+                        let gizliydi = yigin[p].gizli;
+                        yigin.truncate(p);
+                        if gizliydi {
+                            if ad == "form" {
+                                formlar.extend(aktif_form.take());
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    let ust_p = yigin.last().is_some_and(|o| o.k.ad == "p") && BLOK.contains(&ad.as_str()) && ad != "br";
+                    let ayni = matches!(ad.as_str(), "li" | "tr" | "td" | "th" | "option" | "dt" | "dd") && yigin.last().is_some_and(|o| o.k.ad == ad);
+                    if ust_p || ayni {
+                        yigin.pop();
+                    }
+                    let kimlik = OgeKimlik {
+                        ad: ad.clone(),
+                        id: oznitelik(etiket, "id").unwrap_or_default(),
+                        siniflar: oznitelik(etiket, "class").unwrap_or_default().split_whitespace().map(String::from).collect(),
+                    };
+                    let satir_ici = oznitelik(etiket, "style").unwrap_or_default();
+                    let h = {
+                        let ust: Vec<&OgeKimlik> = yigin.iter().map(|o| &o.k).collect();
+                        stil.hesapla(&ust, &kimlik, &satir_ici)
+                    };
+                    let gizli = yigin.last().is_some_and(|o| o.gizli)
+                        || h.gizli
+                        || oznitelik_var(etiket, "hidden")
+                        || (ad == "dialog" && !oznitelik_var(etiket, "open"));
+                    css_orta = h.orta == Some(true);
+                    let kok = ad == "html" || ad == "body";
+                    if kok {
+                        zemin = h.zemin.or(zemin);
+                        yazi = h.renk.or(yazi);
+                    }
+                    let ust_renk = yigin.last().and_then(|o| o.renk);
+                    let ust_zemin = yigin.last().and_then(|o| o.zemin);
+                    // bağlantı rengi devralınmaz: yalnızca açıkça verilmişse
+                    let renk = match h.renk.filter(|_| !kok) {
+                        Some(r) => palet_sirasi(&mut renkler, r),
+                        None if ad == "a" => None,
+                        None => ust_renk,
+                    };
+                    let z = match h.zemin.filter(|_| !kok && BLOK.contains(&ad.as_str())) {
+                        Some(r) => palet_sirasi(&mut renkler, r),
+                        None => ust_zemin,
+                    };
+                    if !BOS_OGE.contains(&ad.as_str()) && !etiket.ends_with('/') && yigin.len() < 256 {
+                        yigin.push(Oge { k: kimlik, gizli, renk, zemin: z });
+                    }
+                    if gizli && !matches!(ad.as_str(), "script" | "style" | "noscript" | "template" | "select" | "title") {
+                        // gizli de olsa form alanları gönderime katılır
+                        if ad == "form" {
+                            formlar.extend(aktif_form.take());
+                        }
+                        if ad == "input" {
+                            if let (Some(f), Some(n)) = (aktif_form.as_mut(), oznitelik(etiket, "name")) {
+                                let tur = oznitelik(etiket, "type").unwrap_or_default().to_ascii_lowercase();
+                                if !matches!(tur.as_str(), "submit" | "button" | "image" | "reset" | "checkbox" | "radio" | "file") {
+                                    f.alanlar.push((n, oznitelik(etiket, "value").unwrap_or_default(), false));
+                                }
+                            }
+                        }
+                        if ad != "form" {
+                            continue;
+                        }
+                    }
+                }
+            }
             if isaretli && kapanis {
                 if let Some(son) = orta.last_mut().filter(|o| o.0 == ad) {
                     son.1 -= 1;
@@ -264,6 +491,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                 }
             } else if isaretli && (ad == "center" || BLOK.contains(&ad.as_str())) && !matches!(ad.as_str(), "br" | "hr") {
                 let ortali = ad == "center"
+                    || css_orta
                     || oznitelik(etiket, "align").is_some_and(|a| a.eq_ignore_ascii_case("center"))
                     || oznitelik(etiket, "style").is_some_and(|s| s.to_ascii_lowercase().replace(' ', "").contains("text-align:center"));
                 match orta.last_mut().filter(|o| o.0 == ad) {
@@ -299,18 +527,8 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                 }
             }
             if isaretli && ad == "body" && !kapanis {
-                let stil = oznitelik(etiket, "style").unwrap_or_default();
-                zemin = stil_rengi(&stil, "background-color")
-                    .or_else(|| stil_rengi(&stil, "background"))
-                    .or_else(|| oznitelik(etiket, "bgcolor").and_then(|v| renk_coz(&v)))
-                    .or(zemin);
-                yazi = stil_rengi(&stil, "color").or_else(|| oznitelik(etiket, "text").and_then(|v| renk_coz(&v))).or(yazi);
-            }
-            if isaretli && ad == "style" && !kapanis {
-                let son = html[i..].find("</style").map(|k| i + k).unwrap_or(b.len());
-                let (z, y) = govde_renkleri(&html[i..son]);
-                zemin = z.or(zemin);
-                yazi = y.or(yazi);
+                zemin = zemin.or_else(|| oznitelik(etiket, "bgcolor").and_then(|v| renk_coz(&v)));
+                yazi = yazi.or_else(|| oznitelik(etiket, "text").and_then(|v| renk_coz(&v)));
             }
             match ad.as_str() {
                 "script" | "style" | "noscript" | "template" | "select" if !kapanis => {
@@ -535,7 +753,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
         let j = html[i..].find('<').map(|k| i + k).unwrap_or(b.len());
         let parca = &html[i..j];
         i = j;
-        if atla.is_some() {
+        if atla.is_some() || (!baslikta && yigin.last().is_some_and(|o| o.gizli)) {
             continue;
         }
         let mut parca = varliklari_coz(parca);
@@ -559,6 +777,17 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                     cikti.push(' ');
                 }
                 bosluk_bekliyor = false;
+                if isaretli {
+                    let (r, z) = yigin.last().map_or((None, None), |o| (o.renk, o.zemin));
+                    if r != son_renk {
+                        son_renk = r;
+                        cikti.push(r.and_then(|n| char::from_u32(RENK_BAS + n as u32)).unwrap_or(RENK_YOK));
+                    }
+                    if z != son_zemin {
+                        son_zemin = z;
+                        cikti.push(z.and_then(|n| char::from_u32(ZEMIN_BAS + n as u32)).unwrap_or(ZEMIN_YOK));
+                    }
+                }
                 cikti.push(c);
             }
         }
@@ -590,85 +819,21 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
     if let Some(f) = aktif_form.take() {
         formlar.push(f);
     }
-    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar, kontroller, resimler, zemin, yazi }
-}
-
-/// CSS rengi: #rgb, #rrggbb, rgb(), birkaç ad.
-fn renk_coz(v: &str) -> Option<u32> {
-    let v = v.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
-    if let Some(h) = v.strip_prefix('#') {
-        let h: String = h.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
-        let n = u32::from_str_radix(&h, 16).ok()?;
-        return match h.len() {
-            3 => Some(((n >> 8) * 17) << 16 | ((n >> 4 & 15) * 17) << 8 | (n & 15) * 17),
-            6 => Some(n),
-            _ => None,
-        };
-    }
-    if let Some(ic) = v.strip_prefix("rgb(") {
-        let mut p = ic.split([',', ')']).map(|s| s.trim().parse::<u32>().ok().filter(|&n| n < 256));
-        return Some(p.next()?? << 16 | p.next()?? << 8 | p.next()??);
-    }
-    match v.as_str() {
-        "white" => Some(0xffffff),
-        "black" => Some(0x000000),
-        "gray" | "grey" => Some(0x808080),
-        "silver" => Some(0xc0c0c0),
-        "navy" => Some(0x000080),
-        _ => None,
-    }
-}
-
-/// "a: x; b: y" içinden tam adı eşleşen özelliğin rengi (son geçerli olan).
-fn stil_rengi(stil: &str, ad: &str) -> Option<u32> {
-    stil.split(';')
-        .filter_map(|p| p.split_once(':'))
-        .filter(|(a, _)| a.trim().eq_ignore_ascii_case(ad))
-        .filter_map(|(_, v)| renk_coz(v))
-        .last()
-}
-
-/// `<style>` içindeki üst düzey `body`/`html` kurallarından (zemin, yazı) rengi. `@media` blokları atlanır.
-fn govde_renkleri(css: &str) -> (Option<u32>, Option<u32>) {
-    let (mut zemin, mut yazi) = (None, None);
-    let mut derinlik = 0usize;
-    let mut bas = 0usize;
-    let mut secici = "";
-    for (i, c) in css.char_indices() {
-        match c {
-            '{' => {
-                if derinlik == 0 {
-                    secici = css[bas..i].trim();
-                    bas = i + 1;
-                }
-                derinlik += 1;
-            }
-            '}' => {
-                derinlik = derinlik.saturating_sub(1);
-                if derinlik == 0 {
-                    let secici = secici.rsplit("*/").next().unwrap_or("").trim();
-                    if secici.split(',').any(|s| matches!(s.trim(), "body" | "html")) {
-                        let kural = &css[bas..i];
-                        zemin = stil_rengi(kural, "background-color").or_else(|| stil_rengi(kural, "background")).or(zemin);
-                        yazi = stil_rengi(kural, "color").or(yazi);
-                    }
-                    bas = i + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    (zemin, yazi)
+    Sayfa { baslik: String::from(baslik.trim()), satirlar, baglantilar, formlar, kontroller, resimler, zemin, yazi, renkler }
 }
 
 /// Bir mantıksal satırı sözcük sınırlarında `g` sütuna sarar.
+fn genislik_say(s: &str) -> usize {
+    s.chars().filter(|c| isaret_coz(*c).is_none()).count()
+}
+
 fn sar(m: &str, g: usize, cikti: &mut Vec<String>) {
     let girinti: String = m.chars().take_while(|c| *c == ' ').collect();
     let mut satir = String::new();
     let mut uzunluk = 0usize;
     for sozcuk in m.split(' ').filter(|s| !s.is_empty()) {
         let mut s = sozcuk;
-        let sl = s.chars().count();
+        let sl = genislik_say(s);
         if uzunluk > 0 && uzunluk + 1 + sl > g {
             cikti.push(core::mem::take(&mut satir));
             uzunluk = 0;
@@ -678,7 +843,7 @@ fn sar(m: &str, g: usize, cikti: &mut Vec<String>) {
             uzunluk = girinti.chars().count();
         }
         // çok uzun sözcük: parçala
-        while s.chars().count() > g.saturating_sub(uzunluk).max(1) && uzunluk + s.chars().count() > g {
+        while genislik_say(s) > g.saturating_sub(uzunluk).max(1) && uzunluk + genislik_say(s) > g {
             let al = g.saturating_sub(uzunluk).max(1);
             let kes: usize = s.char_indices().nth(al).map(|(i, _)| i).unwrap_or(s.len());
             satir.push_str(&s[..kes]);
@@ -691,7 +856,7 @@ fn sar(m: &str, g: usize, cikti: &mut Vec<String>) {
             uzunluk += 1;
         }
         satir.push_str(s);
-        uzunluk += s.chars().count();
+        uzunluk += genislik_say(s);
     }
     if !satir.is_empty() {
         cikti.push(satir);

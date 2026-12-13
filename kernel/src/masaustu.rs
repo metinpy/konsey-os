@@ -617,6 +617,18 @@ fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     }
 }
 
+/// Zeminle karışacak yazı rengi yerine siyaha ya da beyaza yakını seçilir.
+fn okunur(renk: u32, zemin: u32) -> u32 {
+    let z = tarayici::parlaklik(zemin);
+    if tarayici::parlaklik(renk).abs_diff(z) >= 50 {
+        renk
+    } else if z < 128 {
+        0xe8eaed
+    } else {
+        tarayici::YAZI
+    }
+}
+
 /// Satırın başladığı sütun (ortalanmış satırlar için).
 fn satir_girintisi(s: &tarayici::Satir, sutun: usize) -> usize {
     if s.orta {
@@ -632,7 +644,6 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let cw = Tuval::yazi_genislik("m", o).max(1);
     let mut b = TARAYICI.lock();
     let govde = b.zemin;
-    let baglanti = if tarayici::parlaklik(govde) < 128 { 0x8ab4f8 } else { 0x1a0dab };
     let ust = d.baslik_h + (SEKME_Y + ARAC_Y) * o;
     t.dikdortgen(p.x + o, p.y + ust, p.g - 2 * o, p.h.saturating_sub(ust + 6 * o), govde);
     // videonun altında ilerleme çubuğuna yer kalır
@@ -659,10 +670,29 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
         let x = x + satir_girintisi(s, sutun) * cw;
         let (cw, oz) = (cw * z, o * z);
         let metin: String = s.metin.chars().take(sutun / z).collect();
-        t.yazi(x, ly, &metin, b.yazi_rengi, oz);
-        if s.baslik {
-            // kalın görünüm: bir piksel kaydırıp yeniden çiz
-            t.yazi(x + o, ly, &metin, b.yazi_rengi, oz);
+        let zemin = s.zemin.unwrap_or(govde);
+        if s.zemin.is_some() {
+            t.dikdortgen(p.x + o, ly.saturating_sub(2 * o), p.g.saturating_sub(2 * o), 20 * o, zemin);
+        }
+        let baglanti = if tarayici::parlaklik(zemin) < 128 { 0x8ab4f8 } else { 0x1a0dab };
+        // renk parçaları ayrı ayrı çizilir
+        let harfler: Vec<char> = metin.chars().collect();
+        let mut i = 0;
+        while i < harfler.len() {
+            let ozel = s.renkler.iter().find(|r| r.0 <= i && i < r.1);
+            let son = match ozel {
+                Some(r) => r.1,
+                None => s.renkler.iter().map(|r| r.0).filter(|&b| b > i).min().unwrap_or(harfler.len()),
+            }
+            .min(harfler.len());
+            let parca: String = harfler[i..son].iter().collect();
+            let renk = okunur(ozel.map_or(b.yazi_rengi, |r| r.2), zemin);
+            t.yazi(x + i * cw, ly, &parca, renk, oz);
+            if s.baslik {
+                // kalın görünüm: bir piksel kaydırıp yeniden çiz
+                t.yazi(x + i * cw + o, ly, &parca, renk, oz);
+            }
+            i = son;
         }
         for &(bas, son, kod) in &s.baglar {
             if bas >= sutun / z {
@@ -691,7 +721,8 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
                     t.dikdortgen(px + cw + w + o, ly, 2 * o, 16 * o, 0x1a73e8);
                 }
             } else {
-                t.dikdortgen(px, ly, pg, 17 * oz, govde);
+                let baglanti = s.renkler.iter().find(|r| r.0 <= bas && bas < r.1).map_or(baglanti, |r| okunur(r.2, zemin));
+                t.dikdortgen(px, ly, pg, 17 * oz, zemin);
                 t.yazi(px, ly, &parca, baglanti, oz);
                 if s.baslik {
                     t.yazi(px + o, ly, &parca, baglanti, oz);

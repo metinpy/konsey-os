@@ -44,6 +44,10 @@ pub struct Satir {
     pub orta: bool,
     /// Bu satırdan başlayan resim kutusu (`resimler` sırası).
     pub resim: Option<usize>,
+    /// (başlangıç sütunu, bitiş (hariç), renk): sayfa rengi dışındaki yazılar.
+    pub renkler: Vec<(usize, usize, u32)>,
+    /// Satırın blok zemini.
+    pub zemin: Option<u32>,
 }
 
 /// Resim kutusunun kapladığı satır sayısı.
@@ -234,7 +238,7 @@ impl Tarayici {
 
 /// Ana sayfayı etkin sekmeye koyar (ağa çıkılmaz).
 fn ana_sayfa_koy(t: &mut Tarayici) {
-    goster(t, "", "", "/");
+    goster(t, "", "", "/", &[]);
     t.baslik = "Yeni sekme".to_string();
     t.adres = String::new();
     t.secili = true;
@@ -359,12 +363,12 @@ pub fn hazirla(sutun: usize) {
 }
 
 /// HTML'i satırlara çevirip bağlantı yerlerini işaretlerden çıkarır.
-fn goster(t: &mut Tarayici, metin: &str, host: &str, yol: &str) {
+fn goster(t: &mut Tarayici, metin: &str, host: &str, yol: &str, stiller: &[(String, String)]) {
     let taban = (!host.is_empty()).then_some((host, yol));
-    let s = html::metne_cevir_isaretli(metin, t.sutun, taban, t.resimler_acik);
+    let s = html::metne_cevir_isaretli(metin, t.sutun, taban, t.resimler_acik, stiller);
     t.baglantilar = s.baglantilar.iter().map(|b| html::yonlendirme_coz(b)).collect();
     t.baslik = s.baslik;
-    t.satirlar = satirlari_ayir(&s.satirlar);
+    t.satirlar = satirlari_ayir(&s.satirlar, &s.renkler);
     t.degerler = s.formlar.iter().map(|f| f.alanlar.iter().map(|a| a.1.clone()).collect()).collect();
     t.formlar = s.formlar;
     t.kontroller = s.kontroller;
@@ -386,7 +390,9 @@ pub fn parlaklik(c: u32) -> u32 {
 }
 
 /// İşaret karakterlerini satırlardan ayıklar; bağlantı birden çok satıra taşabilir.
-fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
+fn satirlari_ayir(ham: &[String], palet: &[u32]) -> Vec<Satir> {
+    let mut renk: Option<u32> = None;
+    let mut blok_zemini: Option<u32> = None;
     let mut acik: Option<usize> = None;
     let mut baslikta = false;
     let mut kalinda = false;
@@ -402,6 +408,8 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
         let mut orta = ortada;
         let mut isaretli_satir = false;
         let mut resim_no = None;
+        let mut renkler: Vec<(usize, usize, u32)> = Vec::new();
+        let mut satir_zemini = None;
         for c in s.chars() {
             match html::isaret_coz(c) {
                 Some(html::Isaret::Bas(n)) => {
@@ -442,7 +450,18 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
                     isaretli_satir = true;
                 }
                 Some(html::Isaret::Resim(n)) => resim_no = Some(n),
+                Some(html::Isaret::Renk(n)) => renk = n.and_then(|n| palet.get(n).copied()),
+                Some(html::Isaret::Zemin(n)) => blok_zemini = n.and_then(|n| palet.get(n).copied()),
                 None => {
+                    if sutun == 0 || satir_zemini.is_none() {
+                        satir_zemini = blok_zemini;
+                    }
+                    if let Some(r) = renk {
+                        match renkler.last_mut() {
+                            Some(son) if son.1 == sutun && son.2 == r => son.1 += 1,
+                            _ => renkler.push((sutun, sutun + 1, r)),
+                        }
+                    }
                     metin.push(c);
                     sutun += 1;
                 }
@@ -468,19 +487,35 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
             continue;
         }
         let buyuk = buyuk && !metin.is_empty();
-        v.push(Satir { metin, baglar, baslik, buyuk, orta, resim: resim_no });
+        v.push(Satir { metin, baglar, baslik, buyuk, orta, resim: resim_no, renkler, zemin: satir_zemini });
         if buyuk {
-            v.push(bos_satir());
+            v.push(Satir { zemin: satir_zemini, ..bos_satir() });
         }
         if resim_no.is_some() {
             v.extend((1..RESIM_SATIRI).map(|_| bos_satir()));
         }
     }
+    // aynı zeminli iki satırın arasındaki boşluk da boyanır
+    let mut ust: Option<u32> = None;
+    let mut i = 0;
+    while i < v.len() {
+        if v[i].metin.is_empty() && v[i].zemin.is_none() {
+            let son = (i..v.len()).find(|&k| !v[k].metin.is_empty()).unwrap_or(v.len());
+            if ust.is_some() && v.get(son).and_then(|s| s.zemin) == ust {
+                v[i..son].iter_mut().for_each(|s| s.zemin = ust);
+            }
+            i = son;
+            ust = None;
+            continue;
+        }
+        ust = v[i].zemin;
+        i += 1;
+    }
     v
 }
 
 fn bos_satir() -> Satir {
-    Satir { metin: String::new(), baglar: Vec::new(), baslik: false, buyuk: false, orta: false, resim: None }
+    Satir { metin: String::new(), baglar: Vec::new(), baslik: false, buyuk: false, orta: false, resim: None, renkler: Vec::new(), zemin: None }
 }
 
 /// Adres kutusundaki metin adres mi, arama mı?
@@ -814,7 +849,7 @@ fn sure_yaz(ms: u64) -> String {
 /// Boş video sayfasını açar; kareler `AKIS`tan geldikçe oynatılır.
 fn video_sayfasi(no: u32, ad: &str) -> Oynatma {
     let mut t = TARAYICI.lock();
-    goster(&mut t, "", "", "/");
+    goster(&mut t, "", "", "/", &[]);
     t.baslik = "Video".to_string();
     t.video = Some(resim::Resim { g: 0, y: 0, rgb: Vec::new() });
     t.video_duraklat = false;
@@ -1150,7 +1185,7 @@ pub fn yeni_kimlik() {
     t.su_an = None;
     t.istek = None;
     t.videolu = false;
-    goster(&mut t, "<title>Yeni kimlik</title><h1>Yeni kimlik</h1><p>Çerezler, saklı Tor devreleri, gezinti geçmişi ve açık sayfa silindi. Sonraki istekler yeni devrelerden gider.</p><p>Giriş rölesi bilerek aynı kalır; siteye kendiniz giriş yaparsanız yine tanınırsınız.</p>", "", "/");
+    goster(&mut t, "<title>Yeni kimlik</title><h1>Yeni kimlik</h1><p>Çerezler, saklı Tor devreleri, gezinti geçmişi ve açık sayfa silindi. Sonraki istekler yeni devrelerden gider.</p><p>Giriş rölesi bilerek aynı kalır; siteye kendiniz giriş yaparsanız yine tanınırsınız.</p>", "", "/", &[]);
     t.adres = String::new();
     t.secili = true;
     t.odak = None;
@@ -1222,6 +1257,38 @@ fn bitir(durum: String) {
     t.durum = durum;
     t.yukleniyor = false;
     t.surum += 1;
+}
+
+const EN_COK_STIL: usize = 5;
+const STIL_SURESI_MS: u64 = 40_000;
+
+/// Sayfanın dış stil dosyalarını (Tor üzerinden) indirir; alınamayan atlanır.
+async fn stilleri_getir(o: &crate::tor_dizin::Onyukleme, metin: &str, taban: (&str, &str)) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    let adresler = html::stil_adresleri(metin, taban);
+    if adresler.is_empty() {
+        return v;
+    }
+    {
+        let mut t = TARAYICI.lock();
+        t.durum = "Sayfa stili yükleniyor...".to_string();
+        t.surum += 1;
+    }
+    let basla = gorev::simdi_ms();
+    for url in adresler.into_iter().take(EN_COK_STIL) {
+        let kalan = STIL_SURESI_MS.saturating_sub(gorev::simdi_ms().saturating_sub(basla));
+        if kalan == 0 {
+            break;
+        }
+        match gorev::zaman_asimi(kalan, tor_https::resim_getir(o, &url, 600 * 1024)).await {
+            Some(Some(b)) => {
+                crate::seri_yazdirln!("[tarayici] stil {} ({} bayt)", url, b.len());
+                v.push((url, html::metin_coz(&b, "text/css")));
+            }
+            _ => crate::seri_yazdirln!("[tarayici] stil alınamadı: {}", url),
+        }
+    }
+    v
 }
 
 async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<Oynatma> {
@@ -1298,9 +1365,10 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
     }
     let (host, _, yol) = html::url_ayristir(&son_url).unwrap_or((String::new(), 443, String::from("/")));
     let kod = y.durum_kodu();
+    let stiller = if html_mi && !host.is_empty() { stilleri_getir(&o, &metin, (&host, &yol)).await } else { Vec::new() };
     let mut t = TARAYICI.lock();
     if html_mi {
-        goster(&mut t, &metin, &host, &yol);
+        goster(&mut t, &metin, &host, &yol, &stiller);
     } else {
         // düz metin: etiket yorumlanmaz, yalnızca satırlara bölünür
         let g = t.sutun.max(10);
