@@ -517,10 +517,18 @@ fn resim_kutusu(d: &Durum, p: &Pencere) -> Kutu {
     (p.x + p.g - g - 8 * o, p.y + d.baslik_h + (SEKME_Y + 6) * o, g, 26 * o)
 }
 
-/// "Yeni kimlik" düğmesi: resim düğmesinin solunda.
-fn kimlik_kutusu(d: &Durum, p: &Pencere) -> Kutu {
+/// "JS" düğmesi: resim düğmesinin solunda.
+fn js_kutusu(d: &Durum, p: &Pencere) -> Kutu {
     let o = d.o;
     let r = resim_kutusu(d, p);
+    let g = 40 * o;
+    (r.0.saturating_sub(g + 8 * o), r.1, g, r.3)
+}
+
+/// "Yeni kimlik" düğmesi: JS düğmesinin solunda.
+fn kimlik_kutusu(d: &Durum, p: &Pencere) -> Kutu {
+    let o = d.o;
+    let r = js_kutusu(d, p);
     let g = 108 * o;
     (r.0.saturating_sub(g + 8 * o), r.1, g, r.3)
 }
@@ -597,6 +605,10 @@ fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let (zemin, renk) = if b.resimler_acik { (0x1a73e8, 0xffffff) } else { (0xf1f3f4, 0x5f6368) };
     t.yuvarlak(r.0, r.1, r.2, r.3, 13 * o, zemin, zemin, 255);
     t.yazi_orta(r.0, r.2, r.1 + 5 * o, "Resim", renk, o);
+    let j = js_kutusu(d, p);
+    let (zemin, renk) = if b.js_acik { (0x1a73e8, 0xffffff) } else { (0xf1f3f4, 0x5f6368) };
+    t.yuvarlak(j.0, j.1, j.2, j.3, 13 * o, zemin, zemin, 255);
+    t.yazi_orta(j.0, j.2, j.1 + 5 * o, "JS", renk, o);
     let k = kimlik_kutusu(d, p);
     t.yuvarlak(k.0, k.1, k.2, k.3, 13 * o, 0xf1f3f4, 0xf1f3f4, 255);
     t.yazi_orta(k.0, k.2, k.1 + 5 * o, "Yeni kimlik", koyu, o);
@@ -797,7 +809,7 @@ fn ana_sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, b: &tarayici::Tarayici) 
         let ad: String = ad.chars().take(k.2 / cw).collect();
         t.yazi_orta(k.0, k.2, k.1 + 20 * o, &ad, 0x202124, o);
     }
-    t.yazi_orta(p.x, p.g, kutucuk[0].1 + 80 * o, "Önce alttaki Bağlan simgesiyle Tor'a bağlanın. JavaScript çalışmaz.", 0x80868b, o);
+    t.yazi_orta(p.x, p.g, kutucuk[0].1 + 80 * o, "Önce alttaki Bağlan simgesiyle Tor'a bağlanın. JavaScript kapalı (JS düğmesiyle açılır).", 0x80868b, o);
     let dy = p.y + p.h - 24 * o;
     let durum: String = durum_metni(b).chars().take(p.g.saturating_sub(44 * o) / cw).collect();
     t.yazi_orta(p.x, p.g, dy, &durum, 0x80868b, o);
@@ -1122,6 +1134,9 @@ fn tarayici_tikla(d: &Durum) {
         tarayici::yenile();
     } else if ic(kimlik_kutusu(d, p)) {
         tarayici::yeni_kimlik();
+        tarayici_yenile(d, true, true);
+    } else if ic(js_kutusu(d, p)) {
+        tarayici::js_ac_kapat();
         tarayici_yenile(d, true, true);
     } else if ic(resim_kutusu(d, p)) {
         tarayici::resim_ac_kapat();

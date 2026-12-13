@@ -1,6 +1,7 @@
 //! Tarayıcı penceresinin motoru: adres → Tor üzerinden HTTPS → metne çevirme → tıklanabilir bağlantılı satırlar.
 //! Çizim `masaustu.rs`'dedir; burada yalnızca durum ve ağ görevi vardır.
-//! Gizlilik: yalnızca istenen sayfanın kendisi indirilir (resim, stil, betik İNDİRİLMEZ, JavaScript çalışmaz); trafik
+//! Gizlilik: sayfa ve stil dosyaları indirilir; resimler ve betikler varsayılan olarak İNDİRİLMEZ (Resim / JS düğmeleri).
+//! Betikler ayrı, ağa erişemeyen bir kullanıcı modu sürecinde çalışır. Trafik
 //! yalnızca Tor'dan geçer (`tor_https`), geçmiş yalnızca RAM'dedir.
 //! Sınır: formlar pencerede doldurulamaz (kabukta `form`/`gonder`); arama DuckDuckGo'nun JavaScript'siz sürümüyledir.
 use crate::{gorev, html, resim, ses, tor_https, video};
@@ -119,6 +120,8 @@ pub struct Tarayici {
     pub odak: Option<usize>,
     /// Resimler indirilsin mi (varsayılan kapalı: her resim ayrı bir istektir).
     pub resimler_acik: bool,
+    /// Sayfa betikleri çalıştırılsın mı (varsayılan kapalı).
+    pub js_acik: bool,
     pub resimler: Vec<SayfaResmi>,
     sayfa_no: u32,
     pub durum: String,
@@ -172,6 +175,7 @@ pub static TARAYICI: Mutex<Tarayici> = Mutex::new(Tarayici {
     kontroller: Vec::new(),
     odak: None,
     resimler_acik: false,
+    js_acik: false,
     resimler: Vec::new(),
     sayfa_no: 0,
     durum: String::new(),
@@ -623,6 +627,17 @@ pub fn yenile() {
 
 pub fn geri_var() -> bool {
     !TARAYICI.lock().gecmis.is_empty()
+}
+
+pub fn js_ac_kapat() {
+    let acik = {
+        let mut t = TARAYICI.lock();
+        t.js_acik = !t.js_acik;
+        t.surum += 1;
+        t.js_acik
+    };
+    crate::seri_yazdirln!("[tarayici] JavaScript {}", if acik { "açık" } else { "kapalı" });
+    yenile();
 }
 
 pub fn resim_ac_kapat() {
@@ -1259,6 +1274,74 @@ fn bitir(durum: String) {
     t.surum += 1;
 }
 
+const DOM_JS: &str = include_str!("../../js/dom.js");
+const EN_COK_DIS_BETIK: usize = 8;
+const EN_COK_BETIK_BAYT: usize = 2 << 20;
+const BETIK_SURESI_MS: u64 = 40_000;
+/// Yalnızca ölçüm/reklam yapan adresler hiç indirilmez.
+const IZLEYICILER: [&str; 8] =
+    ["googletagmanager.", "google-analytics.", "doubleclick.", "connect.facebook.", "hotjar.", "clarity.ms", "cloudflareinsights.", "performance.radar.cloudflare."];
+
+/// Sayfanın betiklerini (ayrı, korumalı süreçte) çalıştırır; başarırsa betiklerin değiştirdiği HTML'i döndürür.
+async fn betikleri_calistir(o: &crate::tor_dizin::Onyukleme, metin: &str, adres: &str, taban: (&str, &str)) -> Result<Option<String>, &'static str> {
+    let liste = html::betikler(metin, Some(taban));
+    if liste.is_empty() {
+        return Ok(None);
+    }
+    {
+        let mut t = TARAYICI.lock();
+        t.durum = "Sayfa betikleri yükleniyor...".to_string();
+        t.surum += 1;
+    }
+    let basla = gorev::simdi_ms();
+    let mut kodlar: Vec<String> = Vec::new();
+    let (mut dis, mut toplam) = (0, 0);
+    for b in liste.into_iter().take(80) {
+        let kod = match b {
+            Err(k) => k.to_string(),
+            Ok(url) => {
+                let kalan = BETIK_SURESI_MS.saturating_sub(gorev::simdi_ms().saturating_sub(basla));
+                let mut kod = String::new();
+                if !url.is_empty() && dis < EN_COK_DIS_BETIK && kalan > 0 && !IZLEYICILER.iter().any(|i| url.contains(i)) {
+                    dis += 1;
+                    if let Some(Some(v)) = gorev::zaman_asimi(kalan, tor_https::resim_getir(o, &url, 800 * 1024)).await {
+                        crate::seri_yazdirln!("[tarayici] betik {} ({} bayt)", url, v.len());
+                        kod = html::metin_coz(&v, "text/javascript");
+                    }
+                }
+                kod
+            }
+        };
+        toplam += kod.len();
+        kodlar.push(if toplam > EN_COK_BETIK_BAYT { String::new() } else { kod });
+    }
+    {
+        let mut t = TARAYICI.lock();
+        t.durum = "Sayfa betikleri çalıştırılıyor...".to_string();
+        t.surum += 1;
+    }
+    gorev::uyku_ms(60).await; // durum yazısı çizilsin
+    let mut girdi = Vec::new();
+    let mut ekle = |v: &mut Vec<u8>, s: &str| {
+        v.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        v.extend_from_slice(s.as_bytes());
+        v.push(0);
+    };
+    ekle(&mut girdi, DOM_JS);
+    ekle(&mut girdi, metin);
+    ekle(&mut girdi, adres);
+    girdi.extend_from_slice(&(kodlar.len() as u32).to_le_bytes());
+    for k in &kodlar {
+        ekle(&mut girdi, k);
+    }
+    // saat betiklere dakikaya yuvarlanmış verilir
+    let unix_ms = crate::zaman::simdi_unix() / 60 * 60_000;
+    let once = gorev::simdi_ms();
+    let v = crate::kullanici::motor_calistir(&girdi, unix_ms)?;
+    crate::seri_yazdirln!("[tarayici] betikler {} ms, {} bayt", gorev::simdi_ms() - once, v.len());
+    Ok(Some(String::from_utf8_lossy(&v).into_owned()))
+}
+
 const EN_COK_STIL: usize = 5;
 const STIL_SURESI_MS: u64 = 40_000;
 
@@ -1366,6 +1449,18 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
     let (host, _, yol) = html::url_ayristir(&son_url).unwrap_or((String::new(), 443, String::from("/")));
     let kod = y.durum_kodu();
     let stiller = if html_mi && !host.is_empty() { stilleri_getir(&o, &metin, (&host, &yol)).await } else { Vec::new() };
+    let mut metin = metin;
+    let mut js_notu = String::new();
+    if html_mi && !host.is_empty() && TARAYICI.lock().js_acik {
+        match betikleri_calistir(&o, &metin, &son_url, (&host, &yol)).await {
+            Ok(Some(yeni)) => metin = yeni,
+            Ok(None) => {}
+            Err(e) => {
+                crate::seri_yazdirln!("[tarayici] betik hatası: {}", e);
+                js_notu = format!("JavaScript: {}. ", e);
+            }
+        }
+    }
     let mut t = TARAYICI.lock();
     if html_mi {
         goster(&mut t, &metin, &host, &yol, &stiller);
@@ -1413,7 +1508,7 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
     let sure = gorev::simdi_ms().saturating_sub(basla);
     crate::seri_yazdirln!("[tarayici] {} {} ms", son_url, sure);
     let kod_notu = if kod == 200 { String::new() } else { format!("HTTP {}: ", kod) };
-    t.durum = format!("{}{}  ({}.{} sn)", kod_notu, son_url, sure / 1000, sure % 1000 / 100);
+    t.durum = format!("{}{}{}  ({}.{} sn)", js_notu, kod_notu, son_url, sure / 1000, sure % 1000 / 100);
     t.yukleniyor = false;
     t.surum += 1;
     None

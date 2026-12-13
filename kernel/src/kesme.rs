@@ -113,9 +113,12 @@ extern "x86-interrupt" fn sifira_bolme(cerceve: InterruptStackFrame) {
 
 // ---- donanım kesmeleri
 
-extern "x86-interrupt" fn zamanlayici(_cerceve: InterruptStackFrame) {
+extern "x86-interrupt" fn zamanlayici(cerceve: InterruptStackFrame) {
     TIKLAR.fetch_add(1, Ordering::Relaxed);
     unsafe { PICLER.lock().notify_end_of_interrupt(ZAMANLAYICI) };
+    if kullanicidan(&cerceve) && crate::kullanici::sure_doldu() {
+        crate::kullanici::ihlal(99);
+    }
 }
 
 static KLAVYE_COZUCU: Lazy<Mutex<PS2Keyboard<TurkceQ, ScancodeSet1>>> = Lazy::new(|| {

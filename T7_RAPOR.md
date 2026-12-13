@@ -230,3 +230,10 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Tarayıcı penceresi: sekmeler (en çok 6), geri/ileri/yenile/ana sayfa, yuvarlak adres çubuğu, ana sayfada arama kutusu ve kısayollar.
 - Sayfa: beyaz zemin, büyük başlıklar, ortalama, body/html zemin ve yazı rengi (yalnızca sayfa içi stil; dış CSS indirilmez).
 - Gerçek Tor ile QEMU: Hacker News, example.com, metinpy.com, örnek video; sekme aç/seç/kapat, geri/ileri/ana sayfa. Sınanmadı: yükleme sürerken sekme değiştirme, ortalanmış/büyük başlık bağlantısına tıklama.
+
+## Güncelleme 26: stil motoru ve JavaScript
+
+- `css.rs`: dış ve sayfa içi CSS (etiket/sınıf/kimlik/alt öğe seçicileri, `@media`, `var()`): gizli öğeler, yazı ve blok zemin rengi, ortalama.
+- QuickJS 2026-06-04 (MIT, `vendor/quickjs`) + `js/motor.c` + `js/dom.js`: ring 3'te tek atımlık süreç; 64 MiB yığıt, 4 s yumuşak ve 12 s sert süre sınırı, ağ erişimi yok. `kernel/build.rs` gcc ile derler.
+- QEMU'da ölçülen: açılış sınaması (DOM değiştirme, matematik) geçti; sonsuz döngü iki sınırda da durdu; quotes.toscrape.com/js/ gerçek Tor üzerinden jQuery ile çizildi.
+- Sınanmayan: gerçek donanım; sık kullanılan büyük sitelerle uyumluluk. İzolasyonun KPTI sınırı `kullanici.rs` başında yazılıdır.

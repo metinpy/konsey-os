@@ -63,6 +63,15 @@ fn varlik_coz(ad: &str) -> Option<char> {
         "laquo" => Some('«'),
         "raquo" => Some('»'),
         "bull" | "middot" => Some('*'),
+        "rarr" => Some('→'),
+        "larr" => Some('←'),
+        "uarr" => Some('↑'),
+        "darr" => Some('↓'),
+        "times" => Some('×'),
+        "deg" => Some('°'),
+        "euro" => Some('€'),
+        "pound" => Some('£'),
+        "trade" => Some('™'),
         _ => {
             let sayi = ad.strip_prefix('#')?;
             let kod = if let Some(h) = sayi.strip_prefix('x').or_else(|| sayi.strip_prefix('X')) {
@@ -272,6 +281,38 @@ fn etiket_sonu(b: &[u8], bas: usize) -> usize {
         j += 1;
     }
     j
+}
+
+/// Sayfanın klasik betikleri, belge sırasıyla: `Ok(adres)` dış dosya, `Err(kod)` sayfa içi.
+/// Süzgeç js/dom.js `__kur` ile aynı olmalı.
+pub fn betikler<'a>(html: &'a str, taban: Option<(&str, &str)>) -> Vec<Result<String, &'a str>> {
+    let mut v = Vec::new();
+    let b = html.as_bytes();
+    let mut i = 0;
+    while let Some(k) = html[i..].find('<') {
+        i += k;
+        if html[i..].starts_with("<!--") {
+            i = html[i..].find("-->").map(|j| i + j + 3).unwrap_or(b.len());
+            continue;
+        }
+        let j = etiket_sonu(b, i + 1);
+        let etiket = &html[i + 1..j.min(b.len())];
+        i = (j + 1).min(b.len());
+        let (ad, kapanis) = etiket_adi(etiket);
+        if kapanis || !matches!(ad.as_str(), "script" | "style") {
+            continue;
+        }
+        let son = bul_kapanis(&b[i..], &ad).map(|k| i + k).unwrap_or(b.len());
+        let tur = oznitelik(etiket, "type").unwrap_or_default().to_ascii_lowercase();
+        if ad == "script" && matches!(tur.as_str(), "" | "text/javascript" | "application/javascript") {
+            v.push(match oznitelik(etiket, "src").filter(|s| !s.trim().is_empty()) {
+                Some(src) => Ok(taban.and_then(|(host, yol)| url_coz(host, yol, &varliklari_coz(src.trim()))).unwrap_or_default()),
+                None => Err(&html[i..son]),
+            });
+        }
+        i = son;
+    }
+    v
 }
 
 /// Belgedeki stil kaynakları, sırayla: `Ok(adres)` dış dosya, `Err(metin)` `<style>` içeriği.

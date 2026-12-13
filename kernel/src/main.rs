@@ -252,6 +252,7 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
     // ---- Aşama 4b: kullanıcı modu (ring 3), süreçler, sistem çağrıları, izolasyon sınamaları
     masaustu::ilerleme(70, "Süreç yalıtımı sınamaları");
     kullanici::baslat();
+    kullanici::havuz_ayir(&mut ayirici, ofset);
     {
         let (nx, smep, smap) = kullanici::korumalar();
         yazdirln!("[{}] CPU korumaları (geri okundu): NX={} SMEP={} SMAP={}", if nx { "tamam" } else { "UYARI" }, nx, smep, smap);
@@ -292,6 +293,10 @@ fn cekirdek_ana(bilgi: &'static mut BootInfo) -> ! {
         "[{}] kullanıcı modu ve izolasyon sınamaları",
         if izolasyon_tamam { "tamam" } else { "BAŞARISIZ" }
     );
+    {
+        let ok = kullanici::motor_sinamasi();
+        yazdirln!("  [{}] JavaScript motoru (ayrı süreçte: sayfayı değiştirme, matematik)", if ok { "tamam" } else { "BAŞARISIZ" });
+    }
 
     // ---- Aşama 5: ağ aygıtı. Kripto sınamaları geçmeden ve güvenilir rastgelelik olmadan AÇILMAZ
     // (başarısızlık anonimliği düşürmez: rastgele MAC/port ve ileride TLS/Tor anahtarları buna bağlı).

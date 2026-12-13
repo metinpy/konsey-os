@@ -92,3 +92,10 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - `+` yeni sekme açar (en çok 6), sekmedeki `x` kapatır.
 - Araç çubuğu: geri, ileri, yenile, ana sayfa, adres/arama kutusu, Yeni kimlik, Resim (resimler varsayılan kapalıdır).
 - Sayfalar sadeleştirilmiş gösterilir: dış stil dosyaları ve JavaScript yoktur.
+
+### Sayfa görünümü ve JavaScript
+
+- Sitelerin stil dosyaları (renkler, gizli menüler, ortalama) Tor üzerinden indirilir. Kutu düzeni (yan yana sütunlar) yoktur; sayfa yukarıdan aşağıya akar.
+- **JavaScript varsayılan olarak kapalıdır.** Adres çubuğunun sağındaki **JS** düğmesi açar ve sayfayı yeniden yükler. Mavi ise açıktır.
+- Betikler sistemden yalıtılmış ayrı bir süreçte çalışır; ağa, dosyaya ve ekrana erişemez. Uzun süren betik durdurulur.
+- Sınırlar: betikler yalnızca sayfa yüklenirken çalışır. Sonradan tıklamayla açılan menüler, sunucudan veri çeken siteler (çoğu uygulama sitesi, YouTube, Gmail) çalışmaz.

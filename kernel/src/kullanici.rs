@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 use core::arch::global_asm;
 use spin::Mutex;
 use x86_64::instructions::interrupts;
-use core::sync::atomic::{AtomicBool, Ordering};
-use x86_64::registers::control::{Cr3, Cr3Flags, Cr4, Cr4Flags, Efer, EferFlags};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use x86_64::registers::control::{Cr0, Cr0Flags, Cr3, Cr3Flags, Cr4, Cr4Flags, Efer, EferFlags};
 use x86_64::registers::model_specific::{LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
 use x86_64::structures::paging::mapper::MapToError;
@@ -164,6 +164,12 @@ fn sertlestir() {
     let l7 = unsafe { core::arch::x86_64::__cpuid_count(7, 0) };
     unsafe {
         Efer::update(|f| f.insert(EferFlags::NO_EXECUTE_ENABLE));
+        // JavaScript motoru (ring 3) SSE kullanır; çekirdek kullanmaz
+        Cr0::update(|f| {
+            f.remove(Cr0Flags::EMULATE_COPROCESSOR | Cr0Flags::TASK_SWITCHED);
+            f.insert(Cr0Flags::MONITOR_COPROCESSOR);
+        });
+        Cr4::update(|f| f.insert(Cr4Flags::OSFXSR | Cr4Flags::OSXMMEXCPT_ENABLE));
         if l7.ebx >> 7 & 1 == 1 {
             Cr4::update(|f| f.insert(Cr4Flags::SUPERVISOR_MODE_EXECUTION_PROTECTION));
             SMEP_ACIK.store(true, Ordering::SeqCst);
@@ -219,7 +225,7 @@ pub fn baslat() {
 
 /// Tahsis ettiği her kareyi sıfırlayıp kaydeden kare ayırıcı sarmalayıcısı.
 struct Kayitci<'a> {
-    ic: &'a mut KareAyirici,
+    ic: &'a mut dyn FrameAllocator<Size4KiB>,
     ofset: VirtAddr,
     kareler: Vec<PhysFrame>,
 }
@@ -362,8 +368,29 @@ pub enum Sonuc {
     Ihlal(u64),
 }
 
+/// Sürece önceden eşlenen ek bellek.
+pub struct Bolge<'a> {
+    pub adres: u64,
+    pub boyut: u64,
+    pub icerik: &'a [u8],
+    pub yazilabilir: bool,
+}
+
 /// ELF programını kendi adres uzayında çalıştırır; süreç bitene (ya da sonlandırılana) kadar döner.
 pub fn calistir(elf: &[u8], arguman: u64, ayirici: &mut KareAyirici, ofset: VirtAddr) -> Result<Sonuc, Hata> {
+    calistir_ozel(elf, arguman, ayirici, ofset, YIGIN_SAYFA, &[], |_, _| {})
+}
+
+/// `bitince`: süreç bittikten sonra, bellek silinmeden önce sonucu okumak için.
+fn calistir_ozel(
+    elf: &[u8],
+    arguman: u64,
+    ayirici: &mut dyn FrameAllocator<Size4KiB>,
+    ofset: VirtAddr,
+    yigin_sayfa: u64,
+    bolgeler: &[Bolge],
+    bitince: impl FnOnce(&Sonuc, &OffsetPageTable<'static>),
+) -> Result<Sonuc, Hata> {
     let mut kayitci = Kayitci { ic: ayirici, ofset, kareler: Vec::new() };
 
     // Yeni L4: çekirdek girdilerini kopyala, kullanıcı girdisini boş bırak
@@ -380,13 +407,27 @@ pub fn calistir(elf: &[u8], arguman: u64, ayirici: &mut KareAyirici, ofset: Virt
 
     let giris = elf_yukle(elf, &mut tablo, &mut kayitci)?;
     // yığın (alt sayfa korumasız bırakılır: taşma sayfa hatası verir)
-    let yigin_tabani = YIGIN_USTU - YIGIN_SAYFA * 4096;
-    for i in 0..YIGIN_SAYFA {
+    let yigin_tabani = YIGIN_USTU - yigin_sayfa * 4096;
+    for i in 0..yigin_sayfa {
         let bayrak = PageTableFlags::PRESENT
             | PageTableFlags::WRITABLE
             | PageTableFlags::USER_ACCESSIBLE
             | PageTableFlags::NO_EXECUTE;
         sayfa_esle(&mut tablo, &mut kayitci, yigin_tabani + i * 4096, bayrak)?;
+    }
+
+    for b in bolgeler {
+        let mut bayrak = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
+        if b.yazilabilir {
+            bayrak |= PageTableFlags::WRITABLE;
+        }
+        for (n, ofs) in (0..b.boyut).step_by(4096).enumerate() {
+            let kare = sayfa_esle(&mut tablo, &mut kayitci, b.adres + ofs, bayrak)?;
+            if let Some(parca) = b.icerik.chunks(4096).nth(n) {
+                let hedef = (kayitci.ofset + kare.start_address().as_u64()).as_mut_ptr::<u8>();
+                unsafe { core::ptr::copy_nonoverlapping(parca.as_ptr(), hedef, parca.len()) };
+            }
+        }
     }
 
     *AKTIF.lock() = Some(Aktif { tablo });
@@ -397,13 +438,110 @@ pub fn calistir(elf: &[u8], arguman: u64, ayirici: &mut KareAyirici, ofset: Virt
         k
     };
     interrupts::enable();
-    *AKTIF.lock() = None;
+    let sonuc = if kod >= IHLAL_TABANI { Sonuc::Ihlal(kod - IHLAL_TABANI) } else { Sonuc::Cikti(kod) };
+    if let Some(a) = AKTIF.lock().take() {
+        bitince(&sonuc, &a.tablo);
+    }
 
     // Sürecin tüm fiziksel karelerini sıfırla (veri, yığın ve sayfa tabloları)
     for &k in &kayitci.kareler {
         sifirla(ofset, k);
     }
-    Ok(if kod >= IHLAL_TABANI { Sonuc::Ihlal(kod - IHLAL_TABANI) } else { Sonuc::Cikti(kod) })
+    Ok(sonuc)
+}
+
+// ---------------------------------------------------------------- JavaScript motoru süreci
+
+static MOTOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/motor.elf"));
+const GIRDI_ADRESI: u64 = 0xFFFF_FFFF_9000_0000;
+const CIKTI_ADRESI: u64 = 0xFFFF_FFFF_9800_0000;
+const CIKTI_BOYU: u64 = 4 << 20;
+const YIGIT_ADRESI: u64 = 0xFFFF_FFFF_A000_0000;
+const YIGIT_BOYU: u64 = 64 << 20;
+const MOTOR_YIGIN_SAYFA: u64 = 1024; // 4 MiB
+pub const EN_COK_GIRDI: usize = 8 << 20;
+/// Motorun havuzu: yığıt, çıktı, girdi, yığın, program ve sayfa tabloları. Açılışta bir kez ayrılır ve
+/// her çalıştırmada yeniden kullanılır (kare ayırıcı geri alamıyor).
+const HAVUZ_KARE: usize = (((64 + 4 + 8 + 4 + 4 + 2) << 20) / 4096) as usize;
+/// Betik bu süreden uzun sürerse süreç zorla sonlandırılır.
+const SERT_SINIR_MS: u64 = 12_000;
+
+static HAVUZ: Mutex<(Vec<PhysFrame>, u64)> = Mutex::new((Vec::new(), 0));
+static SON_TARIH: AtomicU64 = AtomicU64::new(0);
+static MOTORDA: AtomicBool = AtomicBool::new(false);
+
+/// Zamanlayıcı kesmesi kullanıcı modunu böldüğünde sorar.
+pub fn sure_doldu() -> bool {
+    let t = SON_TARIH.load(Ordering::Relaxed);
+    t != 0 && gorev::simdi_ms() > t
+}
+
+pub fn havuz_ayir(ayirici: &mut KareAyirici, ofset: VirtAddr) {
+    let mut h = HAVUZ.lock();
+    h.0.reserve_exact(HAVUZ_KARE);
+    for _ in 0..HAVUZ_KARE {
+        match ayirici.allocate_frame() {
+            Some(k) => h.0.push(k),
+            None => {
+                h.0.clear(); // bellek yetmiyorsa JavaScript kapalı kalır
+                break;
+            }
+        }
+    }
+    h.1 = ofset.as_u64();
+}
+
+struct Havuzdan<'a> {
+    kareler: &'a [PhysFrame],
+    sonraki: usize,
+}
+
+unsafe impl FrameAllocator<Size4KiB> for Havuzdan<'_> {
+    fn allocate_frame(&mut self) -> Option<PhysFrame> {
+        let k = self.kareler.get(self.sonraki).copied()?;
+        self.sonraki += 1;
+        Some(k)
+    }
+}
+
+/// Motoru çalıştırır; `girdi` biçimi js/motor.c ile ortaktır.
+pub fn motor_calistir(girdi: &[u8], unix_ms: u64) -> Result<Vec<u8>, &'static str> {
+    let havuz = HAVUZ.lock();
+    if havuz.0.is_empty() {
+        return Err("bellek yetersiz");
+    }
+    if girdi.len() > EN_COK_GIRDI {
+        return Err("sayfa çok büyük");
+    }
+    let ofset = VirtAddr::new(havuz.1);
+    let mut ayirici = Havuzdan { kareler: &havuz.0, sonraki: 0 };
+    let bolgeler = [
+        Bolge { adres: GIRDI_ADRESI, boyut: (girdi.len() as u64 + 4096) & !4095, icerik: girdi, yazilabilir: false },
+        Bolge { adres: CIKTI_ADRESI, boyut: CIKTI_BOYU, icerik: &[], yazilabilir: true },
+        Bolge { adres: YIGIT_ADRESI, boyut: YIGIT_BOYU, icerik: &[], yazilabilir: true },
+    ];
+    let mut cikan = Vec::new();
+    SON_TARIH.store(gorev::simdi_ms() + SERT_SINIR_MS, Ordering::SeqCst);
+    MOTORDA.store(true, Ordering::SeqCst);
+    let s = calistir_ozel(MOTOR, unix_ms, &mut ayirici, ofset, MOTOR_YIGIN_SAYFA, &bolgeler, |s, tablo| {
+        let Sonuc::Cikti(boy) = *s else { return };
+        let boy = boy.min(CIKTI_BOYU);
+        cikan.reserve_exact(boy as usize);
+        for o in (0..boy).step_by(4096) {
+            let Some(f) = tablo.translate_addr(VirtAddr::new(CIKTI_ADRESI + o)) else { break };
+            let p = (ofset + f.as_u64()).as_ptr::<u8>();
+            cikan.extend_from_slice(unsafe { core::slice::from_raw_parts(p, (boy - o).min(4096) as usize) });
+        }
+    });
+    MOTORDA.store(false, Ordering::SeqCst);
+    SON_TARIH.store(0, Ordering::SeqCst);
+    match s {
+        Ok(Sonuc::Cikti(0)) => Err("motor hata verdi"),
+        Ok(Sonuc::Cikti(_)) => Ok(cikan),
+        Ok(Sonuc::Ihlal(99)) => Err("betik süre sınırını aştı"),
+        Ok(Sonuc::Ihlal(_)) => Err("motor çöktü (sistem etkilenmedi)"),
+        Err(_) => Err("motor başlatılamadı"),
+    }
 }
 
 /// Ring 3'te oluşan bir istisnada çağrılır: süreci sonlandırır, çekirdeğe döner (geri dönmez).
@@ -453,7 +591,13 @@ extern "C" fn sistem_cagrisi(no: u64, a1: u64, a2: u64, _a3: u64, _a4: u64, _a5:
             }
             let mut bayt = alloc::vec![0u8; a2 as usize];
             unsafe { kullanicidan_kopyala(a1, &mut bayt) };
-            crate::yazdir!("{}", alloc::string::String::from_utf8_lossy(&bayt));
+            let metin = alloc::string::String::from_utf8_lossy(&bayt);
+            // sayfa betiklerinin iletileri ekrana değil yalnızca seri porta
+            if MOTORDA.load(Ordering::Relaxed) {
+                seri_yazdirln!("{}", metin.trim_end());
+            } else {
+                crate::yazdir!("{}", metin);
+            }
             a2
         }
         SYS_UYKU_MS => {
@@ -494,3 +638,30 @@ pub fn sonucu_yazdir(ad: &str, s: &Sonuc) {
 
 #[allow(dead_code)]
 fn _kullanilmayanlar(_: PhysAddr) {}
+
+/// Açılış sınaması: küçük bir sayfanın betiği sayfayı değiştirebiliyor mu, matematik doğru mu?
+pub fn motor_sinamasi() -> bool {
+    const SAYFA: &str = "<html><body><p id=a></p></body></html>";
+    const KOD: &str = "document.getElementById('a').textContent=[Math.pow(2,10),Math.sin(1).toFixed(6),Math.sqrt(16),Math.floor(-1.5),0.1+0.2,(1234.5678).toFixed(2),Math.log(Math.E),7%3,parseFloat('3.14')*2,Math.pow(2,0.5).toFixed(8)].join(' ')";
+    let mut girdi = Vec::new();
+    for s in [include_str!("../../js/dom.js"), SAYFA, "https://sinama.test/"] {
+        girdi.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        girdi.extend_from_slice(s.as_bytes());
+        girdi.push(0);
+    }
+    girdi.extend_from_slice(&1u32.to_le_bytes());
+    girdi.extend_from_slice(&(KOD.len() as u32).to_le_bytes());
+    girdi.extend_from_slice(KOD.as_bytes());
+    girdi.push(0);
+    match motor_calistir(&girdi, 1_700_000_000_000) {
+        Ok(v) => {
+            let v = alloc::string::String::from_utf8_lossy(&v);
+            seri_yazdirln!("[js sınama] {}", v);
+            v.contains("<p id=\"a\">1024 0.841471 4 -2 0.30000000000000004 1234.57 1 1 6.28 1.41421356</p>")
+        }
+        Err(e) => {
+            seri_yazdirln!("[js sınama] {}", e);
+            false
+        }
+    }
+}
