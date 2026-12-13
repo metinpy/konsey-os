@@ -8,7 +8,7 @@ use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use spin::Mutex;
 
 // ------------------------------------------------------------------------------------------------ ağ kilidi
@@ -39,14 +39,50 @@ pub struct Satir {
     pub baglar: Vec<(usize, usize, usize)>,
     /// h1–h3 satırı.
     pub baslik: bool,
+    /// h1/h2: iki kat büyük çizilir, altındaki satır ona ayrılır.
+    pub buyuk: bool,
+    pub orta: bool,
     /// Bu satırdan başlayan resim kutusu (`resimler` sırası).
     pub resim: Option<usize>,
 }
 
 /// Resim kutusunun kapladığı satır sayısı.
 pub const RESIM_SATIRI: usize = resim::KUTU_Y / 20;
-/// Sayfa zemini (saydam resimler bununla karışır).
-pub const ZEMIN: u32 = 0x14221d;
+/// Sayfanın rengi belirtilmemişse (Chrome'un varsayılanı gibi).
+pub const ZEMIN: u32 = 0xffffff;
+pub const YAZI: u32 = 0x202124;
+pub const EN_COK_SEKME: usize = 6;
+
+/// Etkin olmayan sekmenin saklanan durumu; etkin sekmeninki `Tarayici`nin alanlarındadır.
+#[derive(Default)]
+pub struct Sekme {
+    adres: String,
+    secili: bool,
+    pub baslik: String,
+    satirlar: Vec<Satir>,
+    baglantilar: Vec<String>,
+    formlar: Vec<html::Form>,
+    degerler: Vec<Vec<String>>,
+    kontroller: Vec<html::Kontrol>,
+    resimler: Vec<SayfaResmi>,
+    durum: String,
+    kaydirma: usize,
+    zemin: u32,
+    yazi_rengi: u32,
+    /// Sekmeden ayrılırken video açıktı: dönünce yeniden yüklenir.
+    videolu: bool,
+    gecmis: VecDeque<String>,
+    ileri: Vec<String>,
+    su_an: Option<String>,
+}
+
+static SAYFA_SAYACI: AtomicU32 = AtomicU32::new(1);
+/// Sekme değişince artar: süren yükleme yarıda bırakılır (yanlış sekmeye yazmasın).
+static IPTAL: AtomicU32 = AtomicU32::new(0);
+
+fn yeni_sayfa_no() -> u32 {
+    SAYFA_SAYACI.fetch_add(1, Ordering::SeqCst)
+}
 
 pub struct SayfaResmi {
     url: String,
@@ -57,6 +93,13 @@ pub struct SayfaResmi {
 }
 
 pub struct Tarayici {
+    /// Bütün sekmeler; `etkin` sıradaki yer tutucudur.
+    pub sekmeler: Vec<Sekme>,
+    pub etkin: usize,
+    ileri: Vec<String>,
+    pub zemin: u32,
+    pub yazi_rengi: u32,
+    videolu: bool,
     /// Adres kutusundaki metin.
     pub adres: String,
     /// İlk yazılan harf kutudaki adresin yerine mi geçsin (kutu "seçili").
@@ -109,6 +152,12 @@ impl Tarayici {
 }
 
 pub static TARAYICI: Mutex<Tarayici> = Mutex::new(Tarayici {
+    sekmeler: Vec::new(),
+    etkin: 0,
+    ileri: Vec::new(),
+    zemin: ZEMIN,
+    yazi_rengi: YAZI,
+    videolu: false,
     adres: String::new(),
     secili: true,
     baslik: String::new(),
@@ -144,23 +193,164 @@ static GOREV_VAR: AtomicBool = AtomicBool::new(false);
 
 const BASLANGIC_ADRESI: &str = "konsey:baslangic";
 
-const BASLANGIC: &str = "<h1>KonseyOS Tarayıcı</h1><p>Üstteki kutuya bir adres ya da arama sözcüğü yazıp Enter'a basın.</p>\
-<p>Önce alttaki <b>Bağlan</b> simgesiyle Tor'a bağlanın.</p><p>Deneyin:</p><ul>\
-<li><a href=\"https://check.torproject.org/\">check.torproject.org</a> (Tor kullanıyor muyum?)</li>\
-<li><a href=\"https://example.com/\">example.com</a></li>\
-<li><a href=\"https://www.torproject.org/\">torproject.org</a></li>\
-<li><a href=\"konsey:video\">Örnek video (ağa çıkmaz)</a></li></ul>\
-<p>Sayfalar metin olarak gösterilir; stil ve JavaScript bilerek yoktur. MP4 videolar sesli oynar (Boşluk: durdur).</p>";
+/// Ana sayfa masaüstünde özel çizilir: (ad, adres).
+pub const KISAYOLLAR: [(&str, &str); 4] = [
+    ("Tor denetimi", "https://check.torproject.org/"),
+    ("torproject.org", "https://www.torproject.org/"),
+    ("example.com", "https://example.com/"),
+    ("Örnek video", "konsey:video"),
+];
+
+impl Tarayici {
+    pub fn ana_sayfada(&self) -> bool {
+        self.su_an.as_deref() == Some(BASLANGIC_ADRESI)
+    }
+
+    pub fn ileri_var(&self) -> bool {
+        !self.ileri.is_empty()
+    }
+
+    fn takas(&mut self, s: &mut Sekme) {
+        use core::mem::swap;
+        swap(&mut self.adres, &mut s.adres);
+        swap(&mut self.secili, &mut s.secili);
+        swap(&mut self.baslik, &mut s.baslik);
+        swap(&mut self.satirlar, &mut s.satirlar);
+        swap(&mut self.baglantilar, &mut s.baglantilar);
+        swap(&mut self.formlar, &mut s.formlar);
+        swap(&mut self.degerler, &mut s.degerler);
+        swap(&mut self.kontroller, &mut s.kontroller);
+        swap(&mut self.resimler, &mut s.resimler);
+        swap(&mut self.durum, &mut s.durum);
+        swap(&mut self.kaydirma, &mut s.kaydirma);
+        swap(&mut self.zemin, &mut s.zemin);
+        swap(&mut self.yazi_rengi, &mut s.yazi_rengi);
+        swap(&mut self.videolu, &mut s.videolu);
+        swap(&mut self.gecmis, &mut s.gecmis);
+        swap(&mut self.ileri, &mut s.ileri);
+        swap(&mut self.su_an, &mut s.su_an);
+    }
+}
+
+/// Ana sayfayı etkin sekmeye koyar (ağa çıkılmaz).
+fn ana_sayfa_koy(t: &mut Tarayici) {
+    goster(t, "", "", "/");
+    t.baslik = "Yeni sekme".to_string();
+    t.adres = String::new();
+    t.secili = true;
+    t.su_an = Some(BASLANGIC_ADRESI.to_string());
+    t.istek = None;
+    t.durum = "Hazır".to_string();
+    t.yukleniyor = false;
+    t.videolu = false;
+    t.surum += 1;
+}
+
+/// Etkin sekmeden ayrılmadan önce: süren yükleme ve video bırakılır.
+fn sekmeden_ayril(t: &mut Tarayici) {
+    IPTAL.fetch_add(1, Ordering::SeqCst);
+    if t.yukleniyor {
+        t.yukleniyor = false;
+        t.durum = "Durduruldu".to_string();
+    }
+    t.istek = None;
+    t.videolu = t.video.is_some();
+    t.video = None;
+    t.video_tam = false;
+}
+
+fn sekmeyi_sakla(t: &mut Tarayici) {
+    let n = t.etkin;
+    let mut s = core::mem::take(&mut t.sekmeler[n]);
+    t.takas(&mut s);
+    t.sekmeler[n] = s;
+}
+
+fn sekmeyi_getir(t: &mut Tarayici, n: usize) {
+    t.etkin = n;
+    sekmeyi_sakla(t); // takas iki yönlüdür: yer tutucu ile alanlar yer değiştirir
+    t.odak = None;
+    t.sayfa_no = yeni_sayfa_no();
+    t.surum += 1;
+    if core::mem::take(&mut t.videolu) {
+        if let Some(u) = t.su_an.clone() {
+            iste(t, u, false);
+        }
+    }
+}
+
+pub fn sekme_sec(n: usize) {
+    let mut t = TARAYICI.lock();
+    if n == t.etkin || n >= t.sekmeler.len() {
+        return;
+    }
+    sekmeden_ayril(&mut t);
+    sekmeyi_sakla(&mut t);
+    sekmeyi_getir(&mut t, n);
+}
+
+pub fn sekme_ac() {
+    let mut t = TARAYICI.lock();
+    if t.sekmeler.len() >= EN_COK_SEKME {
+        return;
+    }
+    sekmeden_ayril(&mut t);
+    sekmeyi_sakla(&mut t);
+    t.sekmeler.push(Sekme::default());
+    t.etkin = t.sekmeler.len() - 1;
+    t.gecmis.clear();
+    t.ileri.clear();
+    ana_sayfa_koy(&mut t);
+}
+
+pub fn sekme_kapat(n: usize) {
+    let mut t = TARAYICI.lock();
+    if n >= t.sekmeler.len() {
+        return;
+    }
+    if t.sekmeler.len() == 1 {
+        sekmeden_ayril(&mut t);
+        t.gecmis.clear();
+        t.ileri.clear();
+        ana_sayfa_koy(&mut t);
+    } else if n == t.etkin {
+        sekmeden_ayril(&mut t);
+        t.sekmeler.remove(n);
+        let yeni = n.min(t.sekmeler.len() - 1);
+        sekmeyi_getir(&mut t, yeni);
+    } else {
+        t.sekmeler.remove(n);
+        if n < t.etkin {
+            t.etkin -= 1;
+        }
+        t.surum += 1;
+    }
+}
+
+pub fn ana_sayfa() {
+    let mut t = TARAYICI.lock();
+    if t.ana_sayfada() {
+        return;
+    }
+    IPTAL.fetch_add(1, Ordering::SeqCst);
+    t.ileri.clear();
+    iste(&mut t, BASLANGIC_ADRESI.to_string(), true);
+}
+
+pub fn kisayol_ac(n: usize) {
+    let mut t = TARAYICI.lock();
+    let Some(&(_, url)) = KISAYOLLAR.get(n) else { return };
+    t.ileri.clear();
+    iste(&mut t, url.to_string(), true);
+}
 
 /// Pencere ilk açıldığında: ağ görevini başlatır ve başlangıç sayfasını hazırlar.
 pub fn hazirla(sutun: usize) {
     let mut t = TARAYICI.lock();
     t.sutun = sutun.max(30);
-    if t.satirlar.is_empty() {
-        goster(&mut t, BASLANGIC, "", "/");
-        t.baslik = "Başlangıç".to_string();
-        t.su_an = Some(BASLANGIC_ADRESI.to_string());
-        t.durum = "Hazır".to_string();
+    if t.sekmeler.is_empty() {
+        t.sekmeler.push(Sekme::default());
+        ana_sayfa_koy(&mut t);
     }
     drop(t);
     if !GOREV_VAR.swap(true, Ordering::SeqCst) {
@@ -178,24 +368,39 @@ fn goster(t: &mut Tarayici, metin: &str, host: &str, yol: &str) {
     t.degerler = s.formlar.iter().map(|f| f.alanlar.iter().map(|a| a.1.clone()).collect()).collect();
     t.formlar = s.formlar;
     t.kontroller = s.kontroller;
+    t.zemin = s.zemin.unwrap_or(ZEMIN);
+    t.yazi_rengi = s.yazi.unwrap_or(YAZI);
+    // okunmayacak bileşim (koyu zemine koyu yazı gibi): yazı rengi zemine göre seçilir
+    if parlaklik(t.zemin).abs_diff(parlaklik(t.yazi_rengi)) < 90 {
+        t.yazi_rengi = if parlaklik(t.zemin) < 128 { 0xe8eaed } else { YAZI };
+    }
     t.resimler = s.resimler.into_iter().map(|r| SayfaResmi { url: r.url, alt: r.alt, bag: r.bag, veri: None, basarisiz: false }).collect();
-    t.sayfa_no += 1;
+    t.sayfa_no = yeni_sayfa_no();
     t.odak = None;
     t.kaydirma = 0;
     t.video = None;
+}
+
+pub fn parlaklik(c: u32) -> u32 {
+    ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10
 }
 
 /// İşaret karakterlerini satırlardan ayıklar; bağlantı birden çok satıra taşabilir.
 fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
     let mut acik: Option<usize> = None;
     let mut baslikta = false;
+    let mut kalinda = false;
+    let mut ortada = false;
     let mut v = Vec::with_capacity(ham.len());
     for s in ham {
         let mut metin = String::new();
         let mut baglar = Vec::new();
         let mut sutun = 0usize;
         let mut bas = 0usize;
-        let mut baslik = baslikta;
+        let mut baslik = baslikta || kalinda;
+        let mut buyuk = baslikta;
+        let mut orta = ortada;
+        let mut isaretli_satir = false;
         let mut resim_no = None;
         for c in s.chars() {
             match html::isaret_coz(c) {
@@ -213,8 +418,29 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
                 Some(html::Isaret::BaslikBas) => {
                     baslikta = true;
                     baslik = true;
+                    buyuk = true;
                 }
-                Some(html::Isaret::BaslikSon) => baslikta = false,
+                Some(html::Isaret::BaslikSon) => {
+                    baslikta = false;
+                    isaretli_satir = true;
+                }
+                Some(html::Isaret::KalinBas) => {
+                    kalinda = true;
+                    baslik = true;
+                }
+                Some(html::Isaret::KalinSon) => {
+                    kalinda = false;
+                    isaretli_satir = true;
+                }
+                Some(html::Isaret::OrtaBas) => {
+                    ortada = true;
+                    orta = true;
+                    isaretli_satir = true;
+                }
+                Some(html::Isaret::OrtaSon) => {
+                    ortada = false;
+                    isaretli_satir = true;
+                }
                 Some(html::Isaret::Resim(n)) => resim_no = Some(n),
                 None => {
                     metin.push(c);
@@ -237,12 +463,24 @@ fn satirlari_ayir(ham: &[String]) -> Vec<Satir> {
             }
         }
         baglar.retain(|b| b.0 < b.1);
-        v.push(Satir { metin, baglar, baslik, resim: resim_no });
+        // yalnızca işaretten oluşan satır yer kaplamasın
+        if isaretli_satir && metin.is_empty() && resim_no.is_none() {
+            continue;
+        }
+        let buyuk = buyuk && !metin.is_empty();
+        v.push(Satir { metin, baglar, baslik, buyuk, orta, resim: resim_no });
+        if buyuk {
+            v.push(bos_satir());
+        }
         if resim_no.is_some() {
-            v.extend((1..RESIM_SATIRI).map(|_| Satir { metin: String::new(), baglar: Vec::new(), baslik: false, resim: None }));
+            v.extend((1..RESIM_SATIRI).map(|_| bos_satir()));
         }
     }
     v
+}
+
+fn bos_satir() -> Satir {
+    Satir { metin: String::new(), baglar: Vec::new(), baslik: false, buyuk: false, orta: false, resim: None }
 }
 
 /// Adres kutusundaki metin adres mi, arama mı?
@@ -262,14 +500,10 @@ fn iste(t: &mut Tarayici, hedef: String, gecmise: bool) {
     t.secili = true;
     if hedef == BASLANGIC_ADRESI {
         // yerel sayfa: ağa çıkılmaz
-        goster(t, BASLANGIC, "", "/");
-        t.baslik = "Başlangıç".to_string();
-        t.adres = String::new();
-        t.su_an = Some(hedef);
-        t.istek = None;
-        t.durum = "Hazır".to_string();
-        t.yukleniyor = false;
-        t.surum += 1;
+        if gecmise {
+            gecmise_isle(t, hedef, true);
+        }
+        ana_sayfa_koy(t);
         return;
     }
     // yeni sayfa gelene kadar eski video ekranda kalmasın
@@ -293,6 +527,7 @@ pub fn form_gonder(form: usize) {
         govde.push_str(&format!("{}={}", html::url_kodla(ad), html::url_kodla(deger)));
     }
     let (action, post) = (f.action.clone(), f.metot == "post");
+    t.ileri.clear();
     if post {
         iste(&mut t, action, true);
         if let Some(istek) = t.istek.as_mut() {
@@ -319,20 +554,30 @@ pub fn git() {
         return;
     }
     let h = hedef_yorumla(&t.adres);
+    t.ileri.clear();
     iste(&mut t, h, true);
 }
 
 pub fn baglanti_ac(n: usize) {
     let mut t = TARAYICI.lock();
     let Some(url) = t.baglantilar.get(n).cloned() else { return };
+    t.ileri.clear();
     iste(&mut t, url, true);
 }
 
 pub fn geri() {
     let mut t = TARAYICI.lock();
     let Some(onceki) = t.gecmis.pop_back() else { return };
-    t.su_an = None; // şimdiki sayfa geçmişe geri eklenmesin
+    if let Some(s) = t.su_an.take() {
+        t.ileri.push(s); // şimdiki sayfa geçmişe değil "ileri"ye gider
+    }
     iste(&mut t, onceki, false);
+}
+
+pub fn ileri() {
+    let mut t = TARAYICI.lock();
+    let Some(sonraki) = t.ileri.pop() else { return };
+    iste(&mut t, sonraki, true);
 }
 
 pub fn yenile() {
@@ -373,7 +618,8 @@ async fn sonraki_resim() -> bool {
         let _kilit = ag_kilidi().await;
         tor_https::resim_getir(&o, &url, resim::EN_COK_BAYT).await
     };
-    let cozulen = cozulen.and_then(|v| resim::coz(&v, ZEMIN));
+    let zemin = TARAYICI.lock().zemin;
+    let cozulen = cozulen.and_then(|v| resim::coz(&v, zemin));
     let mut t = TARAYICI.lock();
     if t.sayfa_no == no {
         if let Some(r) = t.resimler.get_mut(i) {
@@ -895,9 +1141,15 @@ pub fn yeni_kimlik() {
     tor_https::cerezleri_sil();
     akis_sifirla();
     let mut t = TARAYICI.lock();
+    IPTAL.fetch_add(1, Ordering::SeqCst);
+    t.sekmeler.clear();
+    t.sekmeler.push(Sekme::default());
+    t.etkin = 0;
     t.gecmis.clear();
+    t.ileri.clear();
     t.su_an = None;
     t.istek = None;
+    t.videolu = false;
     goster(&mut t, "<title>Yeni kimlik</title><h1>Yeni kimlik</h1><p>Çerezler, saklı Tor devreleri, gezinti geçmişi ve açık sayfa silindi. Sonraki istekler yeni devrelerden gider.</p><p>Giriş rölesi bilerek aynı kalır; siteye kendiniz giriş yaparsanız yine tanınırsınız.</p>", "", "/");
     t.adres = String::new();
     t.secili = true;
@@ -908,6 +1160,19 @@ pub fn yeni_kimlik() {
     crate::seri_yazdirln!("[tarayici] yeni kimlik");
 }
 
+/// Sekme değişirse yüklemeyi yarıda bırakır.
+async fn iptalli<F: core::future::Future>(is: F) -> Option<F::Output> {
+    let no = IPTAL.load(Ordering::SeqCst);
+    let mut is = core::pin::pin!(is);
+    core::future::poll_fn(|cx| {
+        if IPTAL.load(Ordering::SeqCst) != no {
+            return core::task::Poll::Ready(None);
+        }
+        is.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
 async fn ag_gorevi() {
     let mut oynatma: Option<Oynatma> = None;
     loop {
@@ -916,7 +1181,7 @@ async fn ag_gorevi() {
         if let Some((hedef, gecmise, govde)) = istek {
             oynatma = None;
             akis_sifirla();
-            oynatma = crate::tor_akis::kimlikle(getir(hedef, gecmise, govde)).await.flatten();
+            oynatma = crate::tor_akis::kimlikle(iptalli(getir(hedef, gecmise, govde))).await.flatten().flatten();
             continue;
         }
         let sayfa = TARAYICI.lock().sayfa_no;
@@ -1043,10 +1308,10 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
         for l in metin.lines() {
             let harfler: Vec<char> = l.trim_end_matches('\r').chars().filter(|c| html::isaret_coz(*c).is_none()).collect();
             if harfler.is_empty() {
-                v.push(Satir { metin: String::new(), baglar: Vec::new(), baslik: false, resim: None });
+                v.push(bos_satir());
             }
             for p in harfler.chunks(g) {
-                v.push(Satir { metin: p.iter().collect(), baglar: Vec::new(), baslik: false, resim: None });
+                v.push(Satir { metin: p.iter().collect(), ..bos_satir() });
             }
         }
         t.satirlar = v;
@@ -1054,7 +1319,9 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
         t.formlar = Vec::new();
         t.kontroller = Vec::new();
         t.resimler = Vec::new();
-        t.sayfa_no += 1;
+        t.sayfa_no = yeni_sayfa_no();
+        t.zemin = ZEMIN;
+        t.yazi_rengi = YAZI;
         t.video = None;
         t.degerler = Vec::new();
         t.odak = None;

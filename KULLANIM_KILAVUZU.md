@@ -86,3 +86,9 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - **UEFI imajını** kullanın (`konseyos-gui-uefi.img`). Secure Boot kapalı olmalı.
 - F12 ile USB bellekten açın; kablo takılı olsun.
 - Dahili klavye ve dokunmatik yüzey PS/2 üzerinden çalışır. Wi-Fi sürücüsü yoktur.
+
+## Tarayıcı penceresi
+
+- `+` yeni sekme açar (en çok 6), sekmedeki `x` kapatır.
+- Araç çubuğu: geri, ileri, yenile, ana sayfa, adres/arama kutusu, Yeni kimlik, Resim (resimler varsayılan kapalıdır).
+- Sayfalar sadeleştirilmiş gösterilir: dış stil dosyaları ve JavaScript yoktur.

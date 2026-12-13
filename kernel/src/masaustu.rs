@@ -469,24 +469,52 @@ fn pencere_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, odakta: bool) {
 }
 
 // ---------------- tarayıcı penceresi
-/// (geri düğmesi, yenile düğmesi, adres kutusu); resim düğmesi için `resim_kutusu`.
 type Kutu = (usize, usize, usize, usize);
 
-fn arac_kutulari(d: &Durum, p: &Pencere) -> (Kutu, Kutu, Kutu) {
+/// Sekme çubuğunun ve araç çubuğunun yüksekliği (ölçeksiz).
+const SEKME_Y: usize = 30;
+const ARAC_Y: usize = 38;
+
+/// (geri, ileri, yenile, ana sayfa, adres kutusu); resim düğmesi için `resim_kutusu`.
+fn arac_kutulari(d: &Durum, p: &Pencere) -> (Kutu, Kutu, Kutu, Kutu, Kutu) {
     let o = d.o;
-    let y = p.y + d.baslik_h + 6 * o;
+    let y = p.y + d.baslik_h + (SEKME_Y + 6) * o;
     let s = 26 * o;
-    let geri = (p.x + 8 * o, y, s, s);
-    let yenile = (p.x + 8 * o + s + 6 * o, y, s, s);
-    let ax = yenile.0 + s + 8 * o;
+    let k = |i: usize| (p.x + 8 * o + i * (s + 4 * o), y, s, s);
+    let ax = k(4).0 + 4 * o;
     let adres = (ax, y, (kimlik_kutusu(d, p).0).saturating_sub(ax + 8 * o), s);
-    (geri, yenile, adres)
+    (k(0), k(1), k(2), k(3), adres)
+}
+
+/// i. sekmenin kutusu (`n` sekme varken); `n`. kutu "+" düğmesidir.
+fn sekme_kutusu(d: &Durum, p: &Pencere, i: usize, n: usize) -> Kutu {
+    let o = d.o;
+    let g = (p.g.saturating_sub(48 * o) / n.max(1)).min(220 * o);
+    let x = p.x + 8 * o + i * g;
+    let y = p.y + d.baslik_h + 4 * o;
+    if i >= n {
+        (x + 4 * o, y + 2 * o, 24 * o, 22 * o)
+    } else {
+        (x, y, g.saturating_sub(2 * o), (SEKME_Y - 4) * o)
+    }
+}
+
+/// Ana sayfanın arama kutusu ve kısayol kutucukları.
+fn ana_kutular(d: &Durum, p: &Pencere) -> (Kutu, [Kutu; 4]) {
+    let o = d.o;
+    let (_, y, _, satir) = sayfa_alani(d, p);
+    let g = (560 * o).min(p.g.saturating_sub(40 * o));
+    let ust = y + (satir * 20 * o) / 5;
+    let arama = (p.x + (p.g - g) / 2, ust + 72 * o, g, 36 * o);
+    let kg = g.saturating_sub(36 * o) / 4;
+    let kutucuk = core::array::from_fn(|i| (arama.0 + i * (kg + 12 * o), arama.1 + 60 * o, kg, 56 * o));
+    (arama, kutucuk)
 }
 
 fn resim_kutusu(d: &Durum, p: &Pencere) -> Kutu {
     let o = d.o;
     let g = 56 * o;
-    (p.x + p.g - g - 8 * o, p.y + d.baslik_h + 6 * o, g, 26 * o)
+    (p.x + p.g - g - 8 * o, p.y + d.baslik_h + (SEKME_Y + 6) * o, g, 26 * o)
 }
 
 /// "Yeni kimlik" düğmesi: resim düğmesinin solunda.
@@ -500,7 +528,7 @@ fn kimlik_kutusu(d: &Durum, p: &Pencere) -> Kutu {
 /// Sayfa alanı: (x, y, sütun, satır). Altında bir durum satırı vardır.
 fn sayfa_alani(d: &Durum, p: &Pencere) -> (usize, usize, usize, usize) {
     let o = d.o;
-    let y = p.y + d.baslik_h + 40 * o;
+    let y = p.y + d.baslik_h + (SEKME_Y + ARAC_Y + 2) * o;
     let cw = Tuval::yazi_genislik("m", o).max(1);
     let sutun = p.g.saturating_sub(28 * o) / cw;
     let satir = (p.y + p.h).saturating_sub(y + 30 * o) / (20 * o);
@@ -518,44 +546,83 @@ const EN_GENIS_SATIR: usize = 110;
 
 fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let o = d.o;
-    let (geri, yenile, adres) = arac_kutulari(d, p);
-    t.dikdortgen(p.x + o, p.y + d.baslik_h, p.g - 2 * o, 38 * o, 0x1b2b25);
-    let geri_renk = if tarayici::geri_var() { BEYAZ } else { 0x5f716a };
-    for (k, etiket, renk) in [(geri, "<", geri_renk), (yenile, "", BEYAZ)] {
-        t.yuvarlak(k.0, k.1, k.2, k.3, 7 * o, 0x2f453d, 0x2f453d, 255);
+    let (geri, ileri, yenile, ev, adres) = arac_kutulari(d, p);
+    let (koyu, soluk) = (0x202124, 0xbdc1c6);
+    t.dikdortgen(p.x + o, p.y + d.baslik_h, p.g - 2 * o, SEKME_Y * o, 0xdee1e6);
+    t.dikdortgen(p.x + o, p.y + d.baslik_h + SEKME_Y * o, p.g - 2 * o, ARAC_Y * o, 0xffffff);
+    t.dikdortgen(p.x + o, p.y + d.baslik_h + (SEKME_Y + ARAC_Y) * o - o, p.g - 2 * o, o, 0xdadce0);
+    let geri_var = tarayici::geri_var();
+    let b = TARAYICI.lock();
+    let cw = Tuval::yazi_genislik("m", o).max(1);
+    // sekmeler
+    let n = b.sekmeler.len().max(1);
+    for i in 0..n {
+        let k = sekme_kutusu(d, p, i, n);
+        let etkin = i == b.etkin;
+        if etkin {
+            t.yuvarlak(k.0, k.1, k.2, k.3, 8 * o, 0xffffff, 0xffffff, 255);
+            t.dikdortgen(k.0, k.1 + k.3 / 2, k.2, k.3 - k.3 / 2 + o, 0xffffff);
+        } else {
+            t.dikdortgen(k.0 + k.2, k.1 + 6 * o, o, k.3.saturating_sub(12 * o), 0xa8abb0);
+        }
+        let ad = if etkin { b.baslik.as_str() } else { b.sekmeler.get(i).map_or("", |s| s.baslik.as_str()) };
+        let ad = if ad.is_empty() { "Sayfa" } else { ad };
+        let ad: String = ad.chars().take(k.2.saturating_sub(30 * o) / cw).collect();
+        t.yazi(k.0 + 8 * o, k.1 + 5 * o, &ad, if etkin { koyu } else { 0x5f6368 }, o);
+        t.yazi(k.0 + k.2.saturating_sub(16 * o), k.1 + 5 * o, "x", 0x5f6368, o);
+    }
+    if n < tarayici::EN_COK_SEKME {
+        let k = sekme_kutusu(d, p, n, n);
+        t.yazi_orta(k.0, k.2, k.1 + 3 * o, "+", koyu, o);
+    }
+    // gezinme düğmeleri
+    for (k, etiket, renk) in [(geri, "←", if geri_var { koyu } else { soluk }), (ileri, "→", if b.ileri_var() { koyu } else { soluk })] {
         t.yazi_orta(k.0, k.2, k.1 + 5 * o, etiket, renk, o);
     }
     // yenile: açık halka ve ok ucu (yazı tipinde dönen ok yok)
     let (mx, my) = (yenile.0 + yenile.2 / 2, yenile.1 + yenile.3 / 2);
-    t.daire(mx, my, 8 * o, BEYAZ);
-    t.daire(mx, my, 6 * o, 0x2f453d);
-    t.dikdortgen(mx + o, my - 9 * o, 9 * o, 8 * o, 0x2f453d);
+    t.daire(mx, my, 8 * o, koyu);
+    t.daire(mx, my, 6 * o, 0xffffff);
+    t.dikdortgen(mx + o, my - 9 * o, 9 * o, 8 * o, 0xffffff);
     for i in 0..6 * o {
-        t.dikdortgen(mx + 2 * o + i / 2, my - 6 * o + i, 6 * o - i, o, BEYAZ);
+        t.dikdortgen(mx + 2 * o + i / 2, my - 6 * o + i, 6 * o - i, o, koyu);
     }
-    t.yuvarlak(adres.0, adres.1, adres.2, adres.3, 8 * o, 0x0b1512, 0x0b1512, 255);
-    let b = TARAYICI.lock();
+    // ana sayfa: ev
+    let (mx, my, u) = ((ev.0 + ev.2 / 2) as isize, (ev.1 + ev.3 / 2) as isize, o as isize);
+    t.cokgen(&[(mx - 9 * u, my - u), (mx, my - 9 * u), (mx + 9 * u, my - u)], koyu);
+    t.dikdortgen((mx - 6 * u) as usize, (my - u) as usize, 12 * o, 9 * o, koyu);
+    t.dikdortgen((mx - 2 * u) as usize, (my + 2 * u) as usize, 4 * o, 6 * o, 0xffffff);
+    t.yuvarlak(adres.0, adres.1, adres.2, adres.3, 13 * o, 0xf1f3f4, 0xf1f3f4, 255);
     let r = resim_kutusu(d, p);
-    let (zemin, renk) = if b.resimler_acik { (0x25715a, 0xffffff) } else { (0x2f453d, GRI) };
-    t.yuvarlak(r.0, r.1, r.2, r.3, 7 * o, zemin, zemin, 255);
+    let (zemin, renk) = if b.resimler_acik { (0x1a73e8, 0xffffff) } else { (0xf1f3f4, 0x5f6368) };
+    t.yuvarlak(r.0, r.1, r.2, r.3, 13 * o, zemin, zemin, 255);
     t.yazi_orta(r.0, r.2, r.1 + 5 * o, "Resim", renk, o);
     let k = kimlik_kutusu(d, p);
-    t.yuvarlak(k.0, k.1, k.2, k.3, 7 * o, 0x2f453d, 0x2f453d, 255);
-    t.yazi_orta(k.0, k.2, k.1 + 5 * o, "Yeni kimlik", BEYAZ, o);
+    t.yuvarlak(k.0, k.1, k.2, k.3, 13 * o, 0xf1f3f4, 0xf1f3f4, 255);
+    t.yazi_orta(k.0, k.2, k.1 + 5 * o, "Yeni kimlik", koyu, o);
     let cw = Tuval::yazi_genislik("m", o).max(1);
     let sigan = adres.2.saturating_sub(20 * o) / cw;
     let n = b.adres.chars().count();
     // uzun adreste sonu (yazılan yer) görünsün
     let gorunen: String = b.adres.chars().skip(n.saturating_sub(sigan.saturating_sub(1))).collect();
-    let tx = adres.0 + 10 * o;
+    let tx = adres.0 + 14 * o;
     let ty = adres.1 + 5 * o;
     if b.adres.is_empty() {
-        t.yazi(tx, ty, "Adres ya da arama sözcüğü yazın", GRI, o);
+        t.yazi(tx, ty, "Arayın ya da adres yazın", 0x80868b, o);
     } else {
-        let w = t.yazi(tx, ty, &gorunen, if b.secili { GRI } else { BEYAZ }, o);
+        let w = t.yazi(tx, ty, &gorunen, if b.secili { 0x5f6368 } else { 0x202124 }, o);
         if !b.secili {
-            t.dikdortgen(tx + w + o, ty, 2 * o, 16 * o, YESIL);
+            t.dikdortgen(tx + w + o, ty, 2 * o, 16 * o, 0x1a73e8);
         }
+    }
+}
+
+/// Satırın başladığı sütun (ortalanmış satırlar için).
+fn satir_girintisi(s: &tarayici::Satir, sutun: usize) -> usize {
+    if s.orta {
+        sutun.saturating_sub(s.metin.chars().count() * if s.buyuk { 2 } else { 1 }) / 2
+    } else {
+        0
     }
 }
 
@@ -563,11 +630,17 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let o = d.o;
     let (x, y, sutun, satir) = sayfa_alani(d, p);
     let cw = Tuval::yazi_genislik("m", o).max(1);
-    let govde = 0x14221d;
-    t.dikdortgen(p.x + o, p.y + d.baslik_h + 38 * o, p.g - 2 * o, p.h.saturating_sub(d.baslik_h + 38 * o + 6 * o), govde);
     let mut b = TARAYICI.lock();
+    let govde = b.zemin;
+    let baglanti = if tarayici::parlaklik(govde) < 128 { 0x8ab4f8 } else { 0x1a0dab };
+    let ust = d.baslik_h + (SEKME_Y + ARAC_Y) * o;
+    t.dikdortgen(p.x + o, p.y + ust, p.g - 2 * o, p.h.saturating_sub(ust + 6 * o), govde);
     // videonun altında ilerleme çubuğuna yer kalır
     b.video_alani = (sutun * cw, (satir * 20 * o).min((p.y + p.h).saturating_sub(y + 40 * o)));
+    if b.ana_sayfada() {
+        ana_sayfa_ciz(t, d, p, &b);
+        return;
+    }
     if let Some(v) = b.video.as_ref() {
         // video karesi alanın ortasına
         let vx = x + (sutun * cw).saturating_sub(v.g) / 2;
@@ -577,43 +650,53 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     }
     let (x, _, sutun, _) = metin_alani(d, p);
     for (i, s) in b.satirlar.iter().skip(b.kaydirma).take(satir).enumerate() {
+        // büyük başlık iki satır kaplar: son satıra sığmıyorsa çizilmez
+        if s.buyuk && i + 1 >= satir {
+            continue;
+        }
         let ly = y + i * 20 * o;
-        let metin: String = s.metin.chars().take(sutun).collect();
+        let z = if s.buyuk { 2 } else { 1 };
+        let x = x + satir_girintisi(s, sutun) * cw;
+        let (cw, oz) = (cw * z, o * z);
+        let metin: String = s.metin.chars().take(sutun / z).collect();
+        t.yazi(x, ly, &metin, b.yazi_rengi, oz);
         if s.baslik {
             // kalın görünüm: bir piksel kaydırıp yeniden çiz
-            t.yazi(x, ly, &metin, YESIL, o);
-            t.yazi(x + o, ly, &metin, YESIL, o);
-        } else {
-            t.yazi(x, ly, &metin, BEYAZ, o);
+            t.yazi(x + o, ly, &metin, b.yazi_rengi, oz);
         }
         for &(bas, son, kod) in &s.baglar {
-            if bas >= sutun {
+            if bas >= sutun / z {
                 continue;
             }
-            let son = son.min(sutun);
+            let son = son.min(sutun / z);
             let (px, pg) = (x + bas * cw, (son - bas) * cw);
             let parca: String = metin.chars().skip(bas).take(son - bas).collect();
             if kod >= crate::html::KOD_DUGME {
-                t.yuvarlak(px, ly - o, pg, 19 * o, 6 * o, 0x3f9d7a, 0x25715a, 255);
-                t.yazi(px, ly, &parca, 0xffffff, o);
+                t.yuvarlak(px, ly - o, pg, 19 * o, 6 * o, 0xdadce0, 0xdadce0, 255);
+                t.yuvarlak(px + o, ly, pg - 2 * o, 17 * o, 5 * o, 0xf1f3f4, 0xf1f3f4, 255);
+                t.yazi(px, ly, &parca, 0x202124, o);
             } else if kod >= crate::html::KOD_KUTU {
                 let n = kod - crate::html::KOD_KUTU;
                 let odakta = b.odak == Some(n);
-                t.yuvarlak(px, ly - 2 * o, pg, 20 * o, 6 * o, if odakta { YESIL } else { 0x5d7d71 }, if odakta { YESIL } else { 0x5d7d71 }, 255);
-                t.yuvarlak(px + o, ly - o, pg - 2 * o, 18 * o, 5 * o, 0x0b1512, 0x0b1512, 255);
+                let kenar = if odakta { 0x1a73e8 } else { 0x9aa0a6 };
+                t.yuvarlak(px, ly - 2 * o, pg, 20 * o, 6 * o, kenar, kenar, 255);
+                t.yuvarlak(px + o, ly - o, pg - 2 * o, 18 * o, 5 * o, 0xffffff, 0xffffff, 255);
                 let Some(k) = b.kontroller.get(n) else { continue };
                 let deger = k.alan.and_then(|a| b.degerler.get(k.form).and_then(|d| d.get(a))).map(String::as_str).unwrap_or("");
                 let sigan = (son - bas).saturating_sub(2);
                 let uzun = deger.chars().count();
                 let gorunen: String = deger.chars().skip(uzun.saturating_sub(sigan)).map(|c| if k.gizli { '*' } else { c }).collect();
-                let w = t.yazi(px + cw, ly, &gorunen, BEYAZ, o);
+                let w = t.yazi(px + cw, ly, &gorunen, 0x202124, o);
                 if odakta {
-                    t.dikdortgen(px + cw + w + o, ly, 2 * o, 16 * o, YESIL);
+                    t.dikdortgen(px + cw + w + o, ly, 2 * o, 16 * o, 0x1a73e8);
                 }
             } else {
-                t.dikdortgen(px, ly, pg, 17 * o, govde);
-                t.yazi(px, ly, &parca, 0x62d5ff, o);
-                t.dikdortgen(px, ly + 16 * o, pg, o, 0x2f7f99);
+                t.dikdortgen(px, ly, pg, 17 * oz, govde);
+                t.yazi(px, ly, &parca, baglanti, oz);
+                if s.baslik {
+                    t.yazi(px + o, ly, &parca, baglanti, oz);
+                }
+                t.dikdortgen(px, ly + 16 * oz, pg, o, baglanti);
             }
         }
     }
@@ -628,7 +711,7 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
             None if ry >= y as isize => {
                 let ne = if r.basarisiz { "gösterilemedi" } else { "yükleniyor..." };
                 let yazi: String = format!("[resim {}] {}", ne, r.alt).chars().take(sutun).collect();
-                t.yazi(x, ry as usize, &yazi, GRI, o);
+                t.yazi(x, ry as usize, &yazi, 0x80868b, o);
             }
             None => {}
         }
@@ -641,10 +724,10 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
         String::new()
     };
     let kw = Tuval::yazi_genislik(&konum, o);
-    t.yazi((p.x + p.g).saturating_sub(kw + 14 * o), dy, &konum, GRI, o);
+    t.yazi((p.x + p.g).saturating_sub(kw + 14 * o), dy, &konum, 0x80868b, o);
     let sigan = p.g.saturating_sub(kw + 44 * o) / cw;
     let durum: String = durum_metni(&b).chars().take(sigan).collect();
-    t.yazi(x, dy, &durum, if b.yukleniyor { SARI } else { GRI }, o);
+    t.yazi(x, dy, &durum, if b.yukleniyor { 0xb06000 } else { 0x80868b }, o);
 }
 
 fn tarayici_odakta(d: &Durum) -> bool {
@@ -660,6 +743,35 @@ fn durum_metni(b: &tarayici::Tarayici) -> String {
     }
 }
 
+/// Ana sayfa: büyük ad, arama kutusu (adres kutusuyla aynı metin) ve kısayollar.
+fn ana_sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere, b: &tarayici::Tarayici) {
+    let o = d.o;
+    let (arama, kutucuk) = ana_kutular(d, p);
+    let cw = Tuval::yazi_genislik("m", o).max(1);
+    t.yazi_orta(p.x, p.g, arama.1.saturating_sub(64 * o), "KonseyOS", 0x139164, 3 * o);
+    t.yuvarlak(arama.0, arama.1, arama.2, arama.3, 18 * o, 0xdadce0, 0xdadce0, 255);
+    t.yuvarlak(arama.0 + o, arama.1 + o, arama.2 - 2 * o, arama.3 - 2 * o, 17 * o, 0xffffff, 0xffffff, 255);
+    let (tx, ty) = (arama.0 + 18 * o, arama.1 + 10 * o);
+    if b.adres.is_empty() {
+        t.yazi(tx, ty, "Tor üzerinden arayın ya da adres yazın", 0x80868b, o);
+    } else {
+        let sigan = arama.2.saturating_sub(40 * o) / cw;
+        let n = b.adres.chars().count();
+        let gorunen: String = b.adres.chars().skip(n.saturating_sub(sigan)).collect();
+        let w = t.yazi(tx, ty, &gorunen, 0x202124, o);
+        t.dikdortgen(tx + w + o, ty, 2 * o, 16 * o, 0x1a73e8);
+    }
+    for (k, (ad, _)) in kutucuk.iter().zip(tarayici::KISAYOLLAR) {
+        t.yuvarlak(k.0, k.1, k.2, k.3, 10 * o, 0xf1f3f4, 0xf1f3f4, 255);
+        let ad: String = ad.chars().take(k.2 / cw).collect();
+        t.yazi_orta(k.0, k.2, k.1 + 20 * o, &ad, 0x202124, o);
+    }
+    t.yazi_orta(p.x, p.g, kutucuk[0].1 + 80 * o, "Önce alttaki Bağlan simgesiyle Tor'a bağlanın. JavaScript çalışmaz.", 0x80868b, o);
+    let dy = p.y + p.h - 24 * o;
+    let durum: String = durum_metni(b).chars().take(p.g.saturating_sub(44 * o) / cw).collect();
+    t.yazi_orta(p.x, p.g, dy, &durum, 0x80868b, o);
+}
+
 /// Video sayfasındaki ilerleme çubuğu (tıklanabilir).
 fn cubuk_kutusu(d: &Durum, p: &Pencere) -> Kutu {
     let o = d.o;
@@ -668,7 +780,7 @@ fn cubuk_kutusu(d: &Durum, p: &Pencere) -> Kutu {
 }
 
 fn cubuk_ciz(t: &mut Tuval, x: usize, y: usize, g: usize, h: usize, konum: u64, sure: u64) {
-    t.dikdortgen(x, y, g, h, 0x2b3f36);
+    t.dikdortgen(x, y, g, h, 0xdadce0);
     if sure > 0 {
         t.dikdortgen(x, y, (g as u64 * konum.min(sure) / sure) as usize, h, YESIL);
     }
@@ -807,9 +919,9 @@ fn video_ciz(d: &Durum) {
             let Some(v) = b.video.as_ref() else { return };
             t.resim(x + (sutun * cw).saturating_sub(v.g) / 2, y as isize, v.g, v.y, &v.rgb, 1, y, y + satir * 20 * o, sutun * cw);
             let dy = p.y + p.h - 24 * o;
-            t.dikdortgen(x, dy, p.g.saturating_sub(28 * o), 16 * o, 0x14221d);
+            t.dikdortgen(x, dy, p.g.saturating_sub(28 * o), 16 * o, b.zemin);
             let durum: String = durum_metni(&b).chars().take(p.g.saturating_sub(44 * o) / cw).collect();
-            t.yazi(x, dy, &durum, GRI, o);
+            t.yazi(x, dy, &durum, 0x80868b, o);
             let (cx, cy, cg, ch) = cubuk_kutusu(d, p);
             cubuk_ciz(t, cx, cy, cg, ch, b.video_konum, b.video_sure);
         })
@@ -930,7 +1042,8 @@ fn tarayici_tus(d: &Durum, tus: Tus) {
                     _ => b.secili = false, // ok tuşu: seçimi kaldır, adresin sonundan düzenle
                 }
             }
-            tarayici_yenile(d, true, false);
+            let ana = TARAYICI.lock().ana_sayfada();
+            tarayici_yenile(d, true, ana);
         }
         _ => {}
     }
@@ -939,10 +1052,41 @@ fn tarayici_tus(d: &Durum, tus: Tus) {
 /// Tarayıcı penceresinin içine tıklama.
 fn tarayici_tikla(d: &Durum) {
     let Some(p) = d.pencereler.last() else { return };
-    let (geri, yenile, adres) = arac_kutulari(d, p);
+    let (geri, ileri, yenile, ev, adres) = arac_kutulari(d, p);
     let ic = |k: Kutu| icinde(d.fx, d.fy, k.0, k.1, k.2, k.3);
+    // sekme çubuğu
+    let n = TARAYICI.lock().sekmeler.len();
+    for i in 0..=n {
+        let k = sekme_kutusu(d, p, i, n);
+        if ic(k) {
+            if i == n {
+                tarayici::sekme_ac();
+            } else if d.fx as usize >= k.0 + k.2.saturating_sub(24 * d.o) {
+                tarayici::sekme_kapat(i);
+            } else {
+                tarayici::sekme_sec(i);
+            }
+            tarayici_yenile(d, true, true);
+            return;
+        }
+    }
+    let ana = TARAYICI.lock().ana_sayfada();
+    if ana {
+        let (arama, kutucuk) = ana_kutular(d, p);
+        if ic(arama) {
+            return;
+        }
+        if let Some(i) = kutucuk.iter().position(|&k| ic(k)) {
+            tarayici::kisayol_ac(i);
+            return;
+        }
+    }
     if ic(geri) {
         tarayici::geri();
+    } else if ic(ileri) {
+        tarayici::ileri();
+    } else if ic(ev) {
+        tarayici::ana_sayfa();
     } else if ic(yenile) {
         tarayici::yenile();
     } else if ic(kimlik_kutusu(d, p)) {
@@ -982,11 +1126,17 @@ fn tarayici_tikla(d: &Durum) {
             return;
         }
         let sira = (d.fy as usize - y) / (20 * o);
-        let kolon = (d.fx as usize - x) / Tuval::yazi_genislik("m", o).max(1);
         let bag = {
             let b = TARAYICI.lock();
             let tik = b.kaydirma + sira;
-            let yazidan = b.satirlar.get(tik).and_then(|s| s.baglar.iter().find(|&&(bas, son, _)| kolon >= bas && kolon < son).map(|&(_, _, n)| n));
+            // büyük başlığın alt yarısı da başlığa aittir
+            let ust = if tik > 0 && b.satirlar.get(tik - 1).is_some_and(|s| s.buyuk) { tik - 1 } else { tik };
+            let yazidan = b.satirlar.get(ust).and_then(|s| {
+                let cw = Tuval::yazi_genislik("m", o).max(1);
+                let z = if s.buyuk { 2 } else { 1 };
+                let kolon = (d.fx as usize - x).checked_sub(satir_girintisi(s, sutun) * cw)? / (cw * z);
+                s.baglar.iter().find(|&&(bas, son, _)| kolon >= bas && kolon < son).map(|&(_, _, n)| n)
+            });
             // bağlantılı resme tıklama
             yazidan.or_else(|| {
                 let ilk = tik.saturating_sub(crate::tarayici::RESIM_SATIRI - 1);

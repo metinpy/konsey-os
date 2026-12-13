@@ -224,3 +224,9 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Tor: devre düzeyinde gelen SENDME etiketleri doğrulanıyor (gerçek çıkışta 200 KB yüklemede 4 doğrulama); yanlışsa devre düşer.
 - Kabuktaki getir/ara/gonder de "Yeni kimlik" ile yarıda kesiliyor (sınanmadı).
 - POST: gerçek Tor üzerinden büyük yükleme ve DuckDuckGo araması yüklendi.
+
+## Güncelleme 25
+
+- Tarayıcı penceresi: sekmeler (en çok 6), geri/ileri/yenile/ana sayfa, yuvarlak adres çubuğu, ana sayfada arama kutusu ve kısayollar.
+- Sayfa: beyaz zemin, büyük başlıklar, ortalama, body/html zemin ve yazı rengi (yalnızca sayfa içi stil; dış CSS indirilmez).
+- Gerçek Tor ile QEMU: Hacker News, example.com, metinpy.com, örnek video; sekme aç/seç/kapat, geri/ileri/ana sayfa. Sınanmadı: yükleme sürerken sekme değiştirme, ortalanmış/büyük başlık bağlantısına tıklama.
