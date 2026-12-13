@@ -541,8 +541,9 @@ impl Kabuk {
         yazdirln!("getiriliyor: {}{} (Tor, yeni devre ~10 sn)...", host, if port == 443 { String::new() } else { format!(":{}", port) });
         let yanit = {
             let _ag = crate::tarayici::ag_kilidi().await;
-            tor_https::getir_yonlendirmeli(&o, &tam).await
+            crate::tor_akis::kimlikle(tor_https::getir_yonlendirmeli(&o, &tam)).await
         };
+        let Some(yanit) = yanit else { return uyari("yeni kimlik istendi: istek iptal edildi") };
         match yanit {
             Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
             Err(e) => hata(&e),
@@ -561,8 +562,9 @@ impl Kabuk {
         let govde = format!("q={}", html::url_kodla(terim)).into_bytes();
         let yanit = {
             let _ag = crate::tarayici::ag_kilidi().await;
-            tor_https::istek_yonlendirmeli(&o, "https://html.duckduckgo.com/html/", "POST", Some(govde)).await
+            crate::tor_akis::kimlikle(tor_https::istek_yonlendirmeli(&o, "https://html.duckduckgo.com/html/", "POST", Some(govde))).await
         };
+        let Some(yanit) = yanit else { return uyari("yeni kimlik istendi: istek iptal edildi") };
         match yanit {
             Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
             Err(e) => hata(&e),
@@ -629,13 +631,17 @@ impl Kabuk {
         }
         yazdirln!("{} gönderiliyor: {} (Tor, ~10 sn)...", metot.to_ascii_uppercase(), action);
         let ag = crate::tarayici::ag_kilidi().await;
-        let sonuc = if metot == "post" {
+        let is = async {
+            if metot == "post" {
             tor_https::istek_yonlendirmeli(&o, &action, "POST", Some(govde.into_bytes())).await
         } else {
             let ayrac = if action.contains('?') { '&' } else { '?' };
             tor_https::getir_yonlendirmeli(&o, &format!("{}{}{}", action, ayrac, govde)).await
+            }
         };
+        let sonuc = crate::tor_akis::kimlikle(is).await;
         drop(ag);
+        let Some(sonuc) = sonuc else { return uyari("yeni kimlik istendi: istek iptal edildi") };
         match sonuc {
             Ok((y, son_url)) => self.yanit_goster(y, son_url).await,
             Err(e) => hata(&e),

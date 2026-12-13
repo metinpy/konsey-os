@@ -218,3 +218,9 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Devre+akış denemesi 60 sn yerine 30 sn; saklı devre ve diğer sınırlar aynı.
 - POST yazıldıktan sonra hata olursa kendiliğinden tekrar gönderilmiyor (sınanmadı).
 - Seri günlüğe aşama süreleri (bağlantı/TLS/yanıt) yazılıyor. Ölçümde gecikmenin çoğu bağlantı kurmada (bir sefer 20,7 sn).
+
+## Güncelleme 24
+
+- Tor: devre düzeyinde gelen SENDME etiketleri doğrulanıyor (gerçek çıkışta 200 KB yüklemede 4 doğrulama); yanlışsa devre düşer.
+- Kabuktaki getir/ara/gonder de "Yeni kimlik" ile yarıda kesiliyor (sınanmadı).
+- POST: gerçek Tor üzerinden büyük yükleme ve DuckDuckGo araması yüklendi.

@@ -9,6 +9,7 @@
 use crate::rng;
 use crate::tor::{Baglanti, Hata, Hucre};
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use hkdf::Hkdf;
@@ -240,6 +241,9 @@ pub struct Devre {
     akis_bitti: Option<u8>,
     /// Bu devrede kapatılmış akışlar: geç gelen hücreleri yok sayılır (devre yeniden kullanılırken).
     eski_akislar: Vec<u16>,
+    /// Gönderilen DATA hücreleri ve çıkışın SENDME ile geri yollaması gereken özetler (her 100. hücre).
+    gonderilen_veri: u32,
+    beklenen_etiketler: VecDeque<[u8; 20]>,
 }
 
 fn rastgele_devre_kimligi() -> u32 {
@@ -275,7 +279,7 @@ impl Devre {
                     let uz = u16::from_be_bytes([h.yuk[0], h.yuk[1]]) as usize;
                     let yanit = h.yuk.get(2..2 + uz).ok_or(Hata::Protokol("CREATED2 uzunluğu"))?;
                     let km = ntor_bitir(&durum, yanit)?;
-                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![Atlama::yeni(&km)], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None, eski_akislar: Vec::new() });
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![Atlama::yeni(&km)], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None, eski_akislar: Vec::new(), gonderilen_veri: 0, beklenen_etiketler: VecDeque::new() });
                 }
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
@@ -310,7 +314,7 @@ impl Devre {
                         return Err(Hata::Protokol("CREATED_FAST: KH doğrulanamadı"));
                     }
                     let atlama = Atlama::tohumlardan(&k[20..40], &k[40..60], k[60..76].try_into().unwrap(), k[76..92].try_into().unwrap());
-                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None, eski_akislar: Vec::new() });
+                    return Ok(Devre { baglanti, id, atlamalar: alloc::vec![atlama], alinan_veri_hucresi: 0, akis_alinan: 0, devre_gonderme: 1000, akis_gonderme: 500, gelen: Vec::new(), akis_bitti: None, eski_akislar: Vec::new(), gonderilen_veri: 0, beklenen_etiketler: VecDeque::new() });
                 }
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
@@ -336,6 +340,14 @@ impl Devre {
         a.df.update(&yuk);
         let ozet = a.df.clone().finalize();
         yuk[5..9].copy_from_slice(&ozet.as_slice()[..4]);
+        if komut == R_DATA {
+            self.gonderilen_veri += 1;
+            if self.gonderilen_veri % DEVRE_SENDME_ARALIGI == 0 {
+                let mut etiket = [0u8; 20];
+                etiket.copy_from_slice(ozet.as_slice());
+                self.beklenen_etiketler.push_back(etiket);
+            }
+        }
         for i in (0..=hedef).rev() {
             self.atlamalar[i].kf.isle(&mut yuk);
         }
@@ -386,6 +398,17 @@ impl Devre {
                 k => return Err(Hata::BeklenmeyenHucre(k)),
             }
         }
+    }
+
+    /// Devre düzeyinde SENDME: sürüm 1 olmalı ve etiketi, gerçekten gönderdiğimiz sıradaki 100. hücrenin özeti
+    /// olmalı. Beklenmeyen ya da uydurma SENDME devreyi düşürür (görmediği veriyi "aldım" diyen röle).
+    fn devre_sendme(&mut self, veri: &[u8]) -> Result<(), Hata> {
+        let beklenen = self.beklenen_etiketler.pop_front().ok_or(Hata::Protokol("beklenmeyen SENDME"))?;
+        if veri.len() < 23 || veri[0] != 1 || veri[1..3] != [0, 20] || !sabit_zamanli_esit(&veri[3..23], &beklenen) {
+            return Err(Hata::Protokol("SENDME etiketi doğrulanamadı"));
+        }
+        self.devre_gonderme += DEVRE_SENDME_ARALIGI as i32;
+        Ok(())
     }
 
     /// Devreyi bir atlama daha uzatır (EXTEND2, RELAY_EARLY içinde).
@@ -478,7 +501,8 @@ impl Devre {
                         self.role_gonder(son, R_SENDME, akis, &[], false).await?;
                     }
                 }
-                R_SENDME => {} // bizim gönderdiğimiz az veri için gelmesi beklenmez; yok say
+                R_SENDME if r.akis == 0 => self.devre_sendme(&r.veri)?,
+                R_SENDME => {}
                 R_END => return Ok((yanit, toplam, gonderilen_sendme)),
                 _ => return Err(Hata::Protokol("dizin akışında beklenmeyen relay komutu")),
             }
@@ -513,6 +537,7 @@ impl Devre {
             match r.komut {
                 R_CONNECTED if r.akis == akis && r.atlama == son => return Ok(akis),
                 R_END if r.akis == akis => return Err(Hata::AkisReddedildi(r.veri.first().copied().unwrap_or(0))),
+                R_SENDME if r.akis == 0 => self.devre_sendme(&r.veri)?,
                 R_SENDME => {}
                 _ => return Err(Hata::Protokol("BEGIN'e beklenmeyen yanıt")),
             }
@@ -549,7 +574,7 @@ impl Devre {
                 }
             }
             R_END if r.akis == akis => self.akis_bitti = Some(r.veri.first().copied().unwrap_or(0)),
-            R_SENDME if r.akis == 0 => self.devre_gonderme += DEVRE_SENDME_ARALIGI as i32,
+            R_SENDME if r.akis == 0 => self.devre_sendme(&r.veri)?,
             R_SENDME if r.akis == akis => self.akis_gonderme += AKIS_SENDME_ARALIGI as i32,
             _ => return Err(Hata::Protokol("akışta beklenmeyen relay hücresi")),
         }

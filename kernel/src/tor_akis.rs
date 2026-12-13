@@ -3,7 +3,7 @@
 //! kullanır (hızlıdır; çıkış rölesi bu istekleri birbirine bağlayabilir, Tor Browser da site başına böyle yapar).
 //! Farklı siteler asla aynı devreyi paylaşmaz. Hedef adı çıkışta çözülür; bu makineden DNS çıkmaz.
 //! SINIRLAR: çıkış politikası yalnızca port düzeyinde
-//! özetten denetlenir, gelen SENDME etiketleri doğrulanmaz, akış düzeyinde zaman aşımı yok (HTTPS katmanı uygular).
+//! özetten denetlenir, akış düzeyinde zaman aşımı yok (HTTPS katmanı uygular).
 use crate::tor_devre::Devre;
 use crate::tor_dizin::{self, Onyukleme};
 use crate::tor_uzlasi::R_EXIT;
@@ -37,6 +37,19 @@ static KIMLIK: AtomicU32 = AtomicU32::new(0);
 
 pub fn kimlik_no() -> u32 {
     KIMLIK.load(Ordering::SeqCst)
+}
+
+/// Süren bir ağ işini, bu arada "yeni kimlik" istenirse yarıda bırakır (bağlantı düşer, sonuç kullanılmaz).
+pub async fn kimlikle<F: core::future::Future>(is: F) -> Option<F::Output> {
+    let no = kimlik_no();
+    let mut is = core::pin::pin!(is);
+    core::future::poll_fn(|cx| {
+        if kimlik_no() != no {
+            return core::task::Poll::Ready(None);
+        }
+        is.as_mut().poll(cx).map(Some)
+    })
+    .await
 }
 
 /// Saklanan devreleri unut (çerezler silinirken: eski oturumla bağlantı kalmasın). O an kullanımda olan

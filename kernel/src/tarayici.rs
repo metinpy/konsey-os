@@ -908,19 +908,6 @@ pub fn yeni_kimlik() {
     crate::seri_yazdirln!("[tarayici] yeni kimlik");
 }
 
-/// Süren bir ağ işini, bu arada "yeni kimlik" istenirse yarıda bırakır (bağlantı düşer, sonuç kullanılmaz).
-async fn kimlikle<F: core::future::Future>(is: F) -> Option<F::Output> {
-    let no = crate::tor_akis::kimlik_no();
-    let mut is = core::pin::pin!(is);
-    core::future::poll_fn(|cx| {
-        if crate::tor_akis::kimlik_no() != no {
-            return core::task::Poll::Ready(None);
-        }
-        is.as_mut().poll(cx).map(Some)
-    })
-    .await
-}
-
 async fn ag_gorevi() {
     let mut oynatma: Option<Oynatma> = None;
     loop {
@@ -929,7 +916,7 @@ async fn ag_gorevi() {
         if let Some((hedef, gecmise, govde)) = istek {
             oynatma = None;
             akis_sifirla();
-            oynatma = kimlikle(getir(hedef, gecmise, govde)).await.flatten();
+            oynatma = crate::tor_akis::kimlikle(getir(hedef, gecmise, govde)).await.flatten();
             continue;
         }
         let sayfa = TARAYICI.lock().sayfa_no;
@@ -946,7 +933,7 @@ async fn ag_gorevi() {
                 }
             }
             None => {
-                kimlikle(sonraki_resim()).await;
+                crate::tor_akis::kimlikle(sonraki_resim()).await;
             }
         }
     }
