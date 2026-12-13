@@ -479,7 +479,7 @@ fn arac_kutulari(d: &Durum, p: &Pencere) -> (Kutu, Kutu, Kutu) {
     let geri = (p.x + 8 * o, y, s, s);
     let yenile = (p.x + 8 * o + s + 6 * o, y, s, s);
     let ax = yenile.0 + s + 8 * o;
-    let adres = (ax, y, (resim_kutusu(d, p).0).saturating_sub(ax + 8 * o), s);
+    let adres = (ax, y, (kimlik_kutusu(d, p).0).saturating_sub(ax + 8 * o), s);
     (geri, yenile, adres)
 }
 
@@ -487,6 +487,14 @@ fn resim_kutusu(d: &Durum, p: &Pencere) -> Kutu {
     let o = d.o;
     let g = 56 * o;
     (p.x + p.g - g - 8 * o, p.y + d.baslik_h + 6 * o, g, 26 * o)
+}
+
+/// "Yeni kimlik" düğmesi: resim düğmesinin solunda.
+fn kimlik_kutusu(d: &Durum, p: &Pencere) -> Kutu {
+    let o = d.o;
+    let r = resim_kutusu(d, p);
+    let g = 108 * o;
+    (r.0.saturating_sub(g + 8 * o), r.1, g, r.3)
 }
 
 /// Sayfa alanı: (x, y, sütun, satır). Altında bir durum satırı vardır.
@@ -522,6 +530,9 @@ fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let (zemin, renk) = if b.resimler_acik { (0x25715a, 0xffffff) } else { (0x2f453d, GRI) };
     t.yuvarlak(r.0, r.1, r.2, r.3, 7 * o, zemin, zemin, 255);
     t.yazi_orta(r.0, r.2, r.1 + 5 * o, "Resim", renk, o);
+    let k = kimlik_kutusu(d, p);
+    t.yuvarlak(k.0, k.1, k.2, k.3, 7 * o, 0x2f453d, 0x2f453d, 255);
+    t.yazi_orta(k.0, k.2, k.1 + 5 * o, "Yeni kimlik", BEYAZ, o);
     let cw = Tuval::yazi_genislik("m", o).max(1);
     let sigan = adres.2.saturating_sub(20 * o) / cw;
     let n = b.adres.chars().count();
@@ -924,6 +935,9 @@ fn tarayici_tikla(d: &Durum) {
         tarayici::geri();
     } else if ic(yenile) {
         tarayici::yenile();
+    } else if ic(kimlik_kutusu(d, p)) {
+        tarayici::yeni_kimlik();
+        tarayici_yenile(d, true, true);
     } else if ic(resim_kutusu(d, p)) {
         tarayici::resim_ac_kapat();
         tarayici_yenile(d, true, true);

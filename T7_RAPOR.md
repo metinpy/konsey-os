@@ -199,3 +199,9 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Video sayfasında M/boşluk artık adres kutusuna tıklandıktan sonra yazıya gider (önceden "m" ile başlayan adres yazılamıyordu).
 - QEMU'da 30 sn'lik yükselen tonlu videoda sınandı: görüntü damgası ve ses aynı ana atladı; duraklatılmışken sarma, sondan geri sarma, tam ekranda tıklama çalıştı.
 - Parça parça inen videoda sarma ve gerçek donanım HENÜZ sınanmadı.
+
+## Güncelleme 21: yeni kimlik
+
+- Tarayıcı düğmesi ve `yenikimlik` komutu. Devre havuzu kimlik numarasıyla işaretlenir: istek anında kullanımda olan devre sonradan havuza dönmez; tarayıcının süren istekleri yarıda bırakılır.
+- QEMU'da gerçek Tor ile ölçüldü: check.torproject.org çıkış IP'si 185.150.28.13 -> 185.220.101.14, giriş rölesi aynı. Farklı çıkış her seferinde GARANTİ değildir (röle seçimi rastgele).
+- Sınanmadı: istek sürerken basmak; kabukta o an süren bir `getir` yarıda kesilmez.

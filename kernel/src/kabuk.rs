@@ -17,11 +17,11 @@ static TOR: Mutex<Option<Arc<Onyukleme>>> = Mutex::new(None);
 
 const KOMUTLAR: &[&str] = &[
     "yardim", "temizle", "surum", "bellek", "zaman", "ag", "pci", "acilis", "baglan", "tor", "ip", "getir", "ac",
-    "baglantilar", "ara", "form", "gonder", "cerezler", "sinama", "filtre", "yenidenbaslat", "kapat",
+    "baglantilar", "ara", "form", "gonder", "cerezler", "yenikimlik", "sinama", "filtre", "yenidenbaslat", "kapat",
 ];
 
 /// Komut adı ve açıklaması (`yardim` komutu ve Yardım penceresi aynı listeyi kullanır).
-pub const YARDIM: [(&str, &str); 22] = [
+pub const YARDIM: [(&str, &str); 23] = [
             ("yardim", "bu liste"),
             ("temizle", "ekranı siler"),
             ("surum", "sürüm ve özellikler"),
@@ -40,6 +40,7 @@ pub const YARDIM: [(&str, &str); 22] = [
             ("form", "son sayfadaki formları listele"),
             ("gonder <n> <metin>", "formu doldur ve gönder (GET/POST); ad=değer;ad2=değer2 de olur"),
             ("cerezler [sil]", "RAM'deki oturum çerezleri (yeniden başlatınca silinir)"),
+            ("yenikimlik", "çerez, devre ve tarayıcı geçmişini bırak"),
             ("sinama", "HTTPS sertifika doğrulama sınamaları (~3 dk)"),
             ("filtre", "çıkış filtresi sızıntı sınaması"),
             ("yenidenbaslat", "gizli verileri sil, yeniden başlat"),
@@ -315,6 +316,10 @@ impl Kabuk {
             "form" => self.formlar_listele(),
             "gonder" | "gönder" => self.gonder(arg).await,
             "cerezler" | "çerezler" => Self::cerezler(arg),
+            "yenikimlik" => {
+                crate::tarayici::yeni_kimlik();
+                yazdirln!("Yeni kimlik: çerezler, saklı devreler ve tarayıcı geçmişi silindi.");
+            }
             "baglantilar" | "bağlantılar" => self.baglantilar(),
             "sinama" | "sınama" => self.sinama().await,
             "filtre" => crate::ag_sinamasi().await,

@@ -9,6 +9,7 @@ use crate::tor_dizin::{self, Onyukleme};
 use crate::tor_uzlasi::R_EXIT;
 use alloc::format;
 use alloc::string::String;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 pub struct TorAkisi {
     devre: Devre,
@@ -16,6 +17,8 @@ pub struct TorAkisi {
     pub cikis_ip: [u8; 4],
     anahtar: String,
     dogum_ms: u64,
+    /// Açıldığı andaki kimlik numarası: sonradan "yeni kimlik" istendiyse devre saklanmaz.
+    kimlik: u32,
 }
 
 struct Sakli {
@@ -29,8 +32,17 @@ static HAVUZ: spin::Mutex<alloc::vec::Vec<Sakli>> = spin::Mutex::new(alloc::vec:
 const HAVUZ_EN_COK: usize = 3;
 const DEVRE_OMRU_MS: u64 = 10 * 60 * 1000;
 
-/// Saklanan devreleri unut (çerezler silinirken: eski oturumla bağlantı kalmasın).
+/// Her "unut" isteğinde artar.
+static KIMLIK: AtomicU32 = AtomicU32::new(0);
+
+pub fn kimlik_no() -> u32 {
+    KIMLIK.load(Ordering::SeqCst)
+}
+
+/// Saklanan devreleri unut (çerezler silinirken: eski oturumla bağlantı kalmasın). O an kullanımda olan
+/// devreler de işleri bitince saklanmaz.
 pub fn devreleri_unut() {
+    KIMLIK.fetch_add(1, Ordering::SeqCst);
     HAVUZ.lock().clear();
 }
 
@@ -50,7 +62,7 @@ pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi
             // ölmüş bir devre uzun süre bekletmesin: kısa süre tanı, olmazsa yenisini kur
             if let Some(Ok(akis)) = crate::gorev::zaman_asimi(20_000, s.devre.akis_ac(&format!("{}:{}", host, port))).await {
                 crate::seri_yazdirln!("[tor] {} için saklı devre yeniden kullanıldı", anahtar);
-                return Ok(TorAkisi { devre: s.devre, akis, cikis_ip: s.cikis_ip, anahtar, dogum_ms: s.dogum_ms });
+                return Ok(TorAkisi { devre: s.devre, akis, cikis_ip: s.cikis_ip, anahtar, dogum_ms: s.dogum_ms, kimlik: kimlik_no() });
             }
         }
     }
@@ -76,10 +88,11 @@ pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi
 }
 
 async fn tor_baglan_bir(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi, String> {
+    let kimlik = kimlik_no();
     let (mut devre, roleler) = tor_dizin::yol_devresi(o, R_EXIT, Some(port)).await?;
     let cikis_ip = roleler[2].ip;
     let akis = devre.akis_ac(&format!("{}:{}", host, port)).await.map_err(|e| format!("akış açılamadı: {:?}", e))?;
-    Ok(TorAkisi { devre, akis, cikis_ip, anahtar: format!("{}:{}", host.to_ascii_lowercase(), port), dogum_ms: crate::gorev::simdi_ms() })
+    Ok(TorAkisi { devre, akis, cikis_ip, anahtar: format!("{}:{}", host.to_ascii_lowercase(), port), dogum_ms: crate::gorev::simdi_ms(), kimlik })
 }
 
 impl crate::tls::BaytAkisi for TorAkisi {
@@ -106,7 +119,7 @@ impl TorAkisi {
 
     /// Akışı kapatır; devre sağlamsa aynı siteye sonraki istek için saklanır.
     pub async fn kapat(mut self) {
-        if !self.devre.akis_birak(self.akis).await {
+        if !self.devre.akis_birak(self.akis).await || self.kimlik != kimlik_no() {
             self.devre.kapat().await;
             return;
         }
