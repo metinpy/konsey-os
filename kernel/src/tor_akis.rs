@@ -3,7 +3,7 @@
 //! kullanır (hızlıdır; çıkış rölesi bu istekleri birbirine bağlayabilir, Tor Browser da site başına böyle yapar).
 //! Farklı siteler asla aynı devreyi paylaşmaz. Hedef adı çıkışta çözülür; bu makineden DNS çıkmaz.
 //! SINIRLAR: çıkış politikası yalnızca port düzeyinde
-//! özetten denetlenir, gelen SENDME etiketleri doğrulanmaz, akış başına zaman aşımı yok.
+//! özetten denetlenir, gelen SENDME etiketleri doğrulanmaz, akış düzeyinde zaman aşımı yok (HTTPS katmanı uygular).
 use crate::tor_devre::Devre;
 use crate::tor_dizin::{self, Onyukleme};
 use crate::tor_uzlasi::R_EXIT;
@@ -48,7 +48,7 @@ pub fn devreleri_unut() {
 
 /// `host:port` hedefine Tor üzerinden bağlanır. `host` alan adı ya da IP olabilir.
 ///
-/// Her deneme yeni bir yol seçer ve 60 sn ile sınırlıdır (yanıt vermeyen bir röle işlemi sonsuza dek bekletmez);
+/// Her deneme yeni bir yol seçer ve 30 sn ile sınırlıdır (yanıt vermeyen bir röle işlemi sonsuza dek bekletmez);
 /// en çok 3 deneme. Ad çözülemedi (RESOLVEFAILED) ya da çıkış politikası (EXITPOLICY) gibi kalıcı ret hataları
 /// yeniden denenmez.
 pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi, String> {
@@ -68,7 +68,7 @@ pub async fn tor_baglan(o: &Onyukleme, host: &str, port: u16) -> Result<TorAkisi
     }
     let mut son_hata = String::from("bilinmeyen hata");
     for deneme in 1..=3 {
-        match crate::gorev::zaman_asimi(60_000, tor_baglan_bir(o, host, port)).await {
+        match crate::gorev::zaman_asimi(30_000, tor_baglan_bir(o, host, port)).await {
             Some(Ok(a)) => return Ok(a),
             Some(Err(e)) => {
                 let kalici = e.contains("AkisReddedildi(2)") || e.contains("AkisReddedildi(4)");

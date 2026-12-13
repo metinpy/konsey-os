@@ -211,3 +211,10 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - QEMU'da gerçek Tor ile denendi: DuckDuckGo araması, Hacker News, BBC Türkçe, metinpy.com açıldı. tr.wikipedia.org "istek otomatik" diyerek HTTP 429 verdi; engel aşılmaya çalışılmadı (tek deneme; çıkış rölesine bağlı olabilir).
 - Düzeltildi: satırlar en çok 110 sütun ve ortada; `<select>` seçenekleri metne dökülmüyor (form gönderiminde de yoklar, öncesinde de yoktu); yan yana menü bağlantıları arasında boşluk; yeni adrese geçince eski video ekrandan kalkıyor.
 - Bir DuckDuckGo isteği 111 sn sürdü (diğerleri 4-8 sn); nedeni incelenmedi.
+
+## Güncelleme 23
+
+- HTTPS: TLS, yazma ve her okuma için 30 sn sessizlik sınırı; Content-Length dolunca beklenmiyor.
+- Devre+akış denemesi 60 sn yerine 30 sn; saklı devre ve diğer sınırlar aynı.
+- POST yazıldıktan sonra hata olursa kendiliğinden tekrar gönderilmiyor (sınanmadı).
+- Seri günlüğe aşama süreleri (bağlantı/TLS/yanıt) yazılıyor. Ölçümde gecikmenin çoğu bağlantı kurmada (bir sefer 20,7 sn).
