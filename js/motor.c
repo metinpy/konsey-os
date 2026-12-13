@@ -623,7 +623,7 @@ static void calistir(JSContext *c, const char *kod, size_t n, const char *ad)
 
 static void zamanlayicilar(JSRuntime *rt, JSContext *c)
 {
-    for (int tur = 0; tur < 200 && !kes(rt, NULL); tur++) {
+    for (int tur = 0; tur < 2000 && !kes(rt, NULL); tur++) {
         JSValue v = JS_Eval(c, "__zamanlayici()", 15, "zaman", JS_EVAL_TYPE_GLOBAL);
         int devam = !JS_IsException(v) && JS_ToBool(c, v) > 0;
         if (JS_IsException(v))

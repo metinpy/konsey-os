@@ -13,8 +13,8 @@ const kacir = s => s.replace(/[<>]|&(?=#|[a-zA-Z]+;)/g, c => c === '<' ? '&lt;' 
 
 let belge;
 class Olayli {
-  addEventListener(t, f) { if (!f) return; const d = this.__d || (this.__d = {}); (d[t] || (d[t] = [])).push(f); }
-  removeEventListener(t, f) { const l = this.__d && this.__d[t]; if (l) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); } }
+  addEventListener(t, f) { if (!f) return; const h = this ?? G; const d = h.__d || (h.__d = {}); (d[t] || (d[t] = [])).push(f); }
+  removeEventListener(t, f) { const h = this ?? G; const l = h.__d && h.__d[t]; if (l) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); } }
   dispatchEvent(e) {
     if (!e.target) e.target = this;
     for (let d = this; d && !e.__dur; d = e.bubbles ? d.parentNode || (d === belge ? G : null) : null) d.__isle(e);
@@ -172,7 +172,16 @@ class Element extends Node {
   get clientWidth() { return 0; } get clientHeight() { return 0; } get scrollWidth() { return 0; } get scrollHeight() { return 0; }
   focus() {} blur() {} scrollIntoView() {} scrollTo() {} animate() { return { finished: Promise.resolve(), cancel() {} }; }
   click() { this.dispatchEvent(new Olay('click', { bubbles: true })); }
-  getContext() { return null; }
+  getContext(tur) {
+    if (tur !== '2d') return null;
+    if (this.__c) return this.__c;
+    const bos = () => {};
+    const veri = () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 });
+    const h = { canvas: this, measureText: () => ({ width: 0 }), getImageData: veri, createImageData: veri,
+      createLinearGradient: () => ({ addColorStop: bos }), createRadialGradient: () => ({ addColorStop: bos }),
+      createPattern: () => null, getLineDash: () => [] };
+    return this.__c = new Proxy(h, { get: (o, k) => k in o ? o[k] : bos });
+  }
   play() { return Promise.resolve(); } pause() {} load() {}
 }
 // yansıtılan öznitelikler
