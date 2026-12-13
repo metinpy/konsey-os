@@ -98,4 +98,7 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - Sitelerin stil dosyaları (renkler, gizli menüler, ortalama) Tor üzerinden indirilir. Kutu düzeni (yan yana sütunlar) yoktur; sayfa yukarıdan aşağıya akar.
 - **JavaScript varsayılan olarak kapalıdır.** Adres çubuğunun sağındaki **JS** düğmesi açar ve sayfayı yeniden yükler. Mavi ise açıktır.
 - Betikler sistemden yalıtılmış ayrı bir süreçte çalışır; ağa, dosyaya ve ekrana erişemez. Uzun süren betik durdurulur.
-- Sınırlar: betikler yalnızca sayfa yüklenirken çalışır. Sonradan tıklamayla açılan menüler, sunucudan veri çeken siteler (çoğu uygulama sitesi, YouTube, Gmail) çalışmaz.
+- JS açıkken tıklanabilir öğeler bağlantı gibi altı çizili görünür. Tıklayınca sayfa yeniden çalıştırılır (birkaç saniye sürebilir).
+- Betikler yalnızca sayfanın kendi sitesinden veri çekebilir (yalnızca okuma; form gönderemez).
+- Yan yana sütunlar (kartlar, tablo satırları) desteklenir; Resim açıkken sütunlar kullanılmaz.
+- Sınırlar: kaydırdıkça yüklenen içerik, sürükleme, fare üzerine gelince açılan menüler ve karmaşık uygulama siteleri (YouTube, Gmail) çalışmaz.

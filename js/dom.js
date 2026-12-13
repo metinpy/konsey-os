@@ -17,13 +17,20 @@ class Olayli {
   removeEventListener(t, f) { const l = this.__d && this.__d[t]; if (l) { const i = l.indexOf(f); if (i >= 0) l.splice(i, 1); } }
   dispatchEvent(e) {
     if (!e.target) e.target = this;
+    for (let d = this; d && !e.__dur; d = e.bubbles ? d.parentNode || (d === belge ? G : null) : null) d.__isle(e);
+    return !e.defaultPrevented;
+  }
+  __isle(e) {
     e.currentTarget = this;
     const l = this.__d && this.__d[e.type];
-    const cagir = f => { try { typeof f === 'function' ? f.call(this, e) : f.handleEvent(e); } catch (h) { G.__son_hata = String(h); } };
+    const cagir = f => { try { return typeof f === 'function' ? f.call(this, e) : f.handleEvent(e); } catch (h) { G.__son_hata = String(h); } };
     if (l) l.slice().forEach(cagir);
-    const o = this['on' + e.type];
-    if (typeof o === 'function') cagir(o);
-    return !e.defaultPrevented;
+    let o = this['on' + e.type];
+    // onclick="..." gibi öznitelikler
+    if (typeof o !== 'function' && this.__o && this.__o.has('on' + e.type)) {
+      try { o = new Function('event', this.__o.get('on' + e.type)); } catch (h) { o = null; }
+    }
+    if (typeof o === 'function' && cagir(o) === false) e.preventDefault();
   }
 }
 class Node extends Olayli {
@@ -164,7 +171,7 @@ class Element extends Node {
   get offsetWidth() { return 0; } get offsetHeight() { return 0; } get offsetTop() { return 0; } get offsetLeft() { return 0; }
   get clientWidth() { return 0; } get clientHeight() { return 0; } get scrollWidth() { return 0; } get scrollHeight() { return 0; }
   focus() {} blur() {} scrollIntoView() {} scrollTo() {} animate() { return { finished: Promise.resolve(), cancel() {} }; }
-  click() { this.dispatchEvent(new Olay('click')); }
+  click() { this.dispatchEvent(new Olay('click', { bubbles: true })); }
   getContext() { return null; }
   play() { return Promise.resolve(); } pause() {} load() {}
 }
@@ -328,7 +335,7 @@ class Document extends Node {
 class Olay {
   constructor(tur, a) { this.type = tur; this.bubbles = !!(a && a.bubbles); this.detail = a && a.detail; this.defaultPrevented = false; }
   preventDefault() { this.defaultPrevented = true; }
-  stopPropagation() {} stopImmediatePropagation() {}
+  stopPropagation() { this.__dur = true; } stopImmediatePropagation() { this.__dur = true; }
   initEvent(t) { this.type = t; }
 }
 
@@ -392,7 +399,10 @@ class URL {
 let sayac = 1;
 const kuyruk = new Map();
 let saat = 0;
-const kur = (f, ms, tekrar, a) => { const n = sayac++; if (kuyruk.size < 500) kuyruk.set(n, { f, zaman: saat + Math.max(+ms || 0, 1), aralik: tekrar ? Math.max(+ms || 0, 16) : 0, a }); return n; };
+// animasyonlar Date.now ile ilerler: sanal saat ona da eklenir
+const gercekSimdi = Date.now;
+Date.now = () => gercekSimdi() + saat;
+const kur = (f, ms, tekrar, a = []) => { const n = sayac++; if (kuyruk.size < 500) kuyruk.set(n, { f, zaman: saat + Math.max(+ms || 0, 1), aralik: tekrar ? Math.max(+ms || 0, 16) : 0, a }); return n; };
 
 class Gozlemci {
   constructor(f) { this.f = f; this.hedef = new Set(); }
@@ -410,6 +420,16 @@ class IntersectionObserver extends Gozlemci {
 }
 class YokSayan { constructor() {} observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
 
+const yanitlar = new Map(), istekler = new Set();
+let gidilecek = null, ilkAdres = '';
+const istekAdresi = g => adresCoz(g && g.url ? g.url : g, ilkAdres);
+const icerikTuru = y => /^\s*[\[{]/.test(y) ? 'application/json' : 'text/html';
+function yanitNesnesi(u, y) {
+  return { ok: true, status: 200, statusText: 'OK', url: u, redirected: false, type: 'basic',
+    headers: { get: a => /content-type/i.test(a) ? icerikTuru(y) : null, has: () => false },
+    text: () => Promise.resolve(y), json: () => new Promise((t, r) => { try { t(JSON.parse(y)); } catch (h) { r(h); } }),
+    clone() { return yanitNesnesi(u, y); } };
+}
 const pencere = G;
 Object.setPrototypeOf(G, new Olayli());
 belge = new Document();
@@ -441,8 +461,33 @@ Object.assign(G, {
   getSelection: () => ({ toString: () => '', removeAllRanges() {}, addRange() {} }),
   scroll() {}, scrollTo() {}, scrollBy() {}, focus() {}, blur() {}, open: () => null, close() {}, print() {}, stop() {},
   alert() {}, confirm: () => false, prompt: () => null, postMessage() {},
-  fetch: () => Promise.reject(new TypeError('NetworkError')),
-  XMLHttpRequest: class extends Olayli { open() {} setRequestHeader() {} send() { kur(() => { this.readyState = 4; this.status = 0; if (this.onerror) this.onerror(new Olay('error')); }, 1); } abort() {} },
+  fetch: (g, a) => {
+    const u = istekAdresi(g);
+    const yontem = String((a && a.method) || (g && g.method) || 'GET').toUpperCase();
+    if (yontem !== 'GET') return Promise.reject(new TypeError('NetworkError'));
+    const y = yanitlar.get(u);
+    if (y === undefined) { istekler.add(u); return new Promise(() => {}); }
+    if (y === null) return Promise.reject(new TypeError('NetworkError'));
+    return Promise.resolve(yanitNesnesi(u, y));
+  },
+  XMLHttpRequest: class extends Olayli {
+    open(y, u) { this.__y = String(y).toUpperCase(); this.__u = istekAdresi(u); this.readyState = 1; }
+    setRequestHeader() {} overrideMimeType() {} abort() {}
+    getResponseHeader(a) { const y = yanitlar.get(this.__u); return y != null && /content-type/i.test(a) ? icerikTuru(y) : null; }
+    getAllResponseHeaders() { const y = yanitlar.get(this.__u); return y != null ? 'content-type: ' + icerikTuru(y) + '\r\n' : ''; }
+    send() {
+      const y = this.__y === 'GET' ? yanitlar.get(this.__u) : null;
+      if (y === undefined) { istekler.add(this.__u); return; }
+      kur(() => {
+        this.readyState = 4; this.status = y === null ? 0 : 200; this.statusText = y === null ? '' : 'OK';
+        this.responseText = y === null ? '' : y; this.responseURL = this.__u;
+        this.response = this.responseType === 'json' ? (() => { try { return JSON.parse(y); } catch (h) { return null; } })() : this.responseText;
+        this.dispatchEvent(new Olay('readystatechange'));
+        this.dispatchEvent(new Olay(y === null ? 'error' : 'load'));
+        this.dispatchEvent(new Olay('loadend'));
+      }, 1);
+    }
+  },
   WebSocket: class { constructor() { throw new Error('WebSocket yok'); } },
   Image: function () { return new Element('img'); },
   crypto: { getRandomValues: a => { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 4294967296); return a; }, randomUUID: () => 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random() * 16 | 0).toString(16)) },
@@ -453,9 +498,12 @@ let betikler = [];
 G.__kur = function () {
   ayristir(G.__html, belge);
   delete G.__html;
+  belge.__gez(e => { e.__o.delete('data-konsey-tik'); });
   const u = new URL(G.__adres);
-  const konum = { href: u.href, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash, origin: u.origin,
-    assign(x) { this.href = String(x); }, replace(x) { this.href = String(x); }, reload() {}, toString() { return this.href; } };
+  ilkAdres = u.href;
+  const git = x => { gidilecek = adresCoz(x, ilkAdres); };
+  const konum = { get href() { return u.href; }, set href(v) { git(v); }, protocol: u.protocol, host: u.host, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, hash: u.hash, origin: u.origin,
+    assign: git, replace: git, reload() {}, toString() { return this.href; } };
   let hedef = konum;
   Object.defineProperty(G, 'location', { get: () => hedef, set: v => { hedef.href = String(v); }, configurable: true });
   belge.location = konum; belge.URL = u.href; belge.baseURI = u.href; belge.referrer = ''; belge.cookie = '';
@@ -485,5 +533,39 @@ G.__zamanlayici = () => {
   try { if (typeof en.f === 'function') en.f(...en.a); else (0, eval)(String(en.f)); } catch (h) { G.__son_hata = String(h); }
   return true;
 };
-G.__yaz = () => belge.childNodes.map(yazdir).join('');
+G.__yanit = (u, y) => { yanitlar.set(u, y[0] === '1' ? y.slice(1) : null); };
+const hepsi = () => { const v = []; belge.__gez(e => { v.push(e); }); return v; };
+const gercekBag = e => e.localName === 'a' && !/^\s*(#|javascript:|$)/i.test(e.getAttribute('href') || '#');
+function tiklanabilir(e, genel) {
+  if (e.localName === 'html' || e.localName === 'body' || gercekBag(e)) return false;
+  if ((e.__d && e.__d.click && e.__d.click.length) || e.__o.has('onclick') || typeof e.onclick === 'function') return true;
+  // olayı üst öğe ya da belge dinliyorsa düğme görünümlü öğeler
+  return genel && (e.localName === 'button' || e.getAttribute('role') === 'button' || e.localName === 'summary'
+    || (e.localName === 'a' && e.hasAttribute('href')) || e.localName === 'input' && /^(button|reset)$/i.test(e.type));
+}
+G.__tikla = no => {
+  const e = hepsi()[+no];
+  if (!e) return;
+  if (e.dispatchEvent(new Olay('click', { bubbles: true }))) {
+    if (e.localName === 'summary' && e.parentElement) e.parentElement.toggleAttribute('open');
+    else if (gercekBag(e)) gidilecek = adresCoz(e.getAttribute('href'), ilkAdres);
+  }
+};
+G.__yaz = () => {
+  const dinler = d => !!(d && d.__d && d.__d.click && d.__d.click.length);
+  const tumu = hepsi();
+  const genelde = dinler(belge) || dinler(G) || dinler(belge.body) || dinler(belge.documentElement);
+  const isaretli = [];
+  tumu.forEach((e, i) => {
+    e.__o.delete('data-konsey-tik');
+    let genel = genelde;
+    for (let p = e.parentNode; !genel && p && p !== belge; p = p.parentNode) genel = dinler(p);
+    if (tiklanabilir(e, genel) || e.localName === 'summary') isaretli.push([e, i]);
+  });
+  isaretli.forEach(([e, i]) => e.__o.set('data-konsey-tik', String(i)));
+  let bas = '';
+  for (const u of istekler) bas += '\u0001istek ' + u.replace(/\s/g, '%20') + '\n';
+  if (gidilecek) bas += '\u0001git ' + gidilecek.replace(/\s/g, '%20') + '\n';
+  return bas + belge.childNodes.map(yazdir).join('');
+};
 })(globalThis);

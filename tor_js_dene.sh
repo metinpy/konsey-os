@@ -38,6 +38,6 @@ tikla 71
 for i in 1 2 3 4 5 6; do MON "mouse_move -400 -400" 0.1; done; for i in 1 2 3 4 5 6 7 8; do MON "mouse_move 70 7" 0.15; done; for i in 1 2 3 4 5 6 7 8; do MON "mouse_move 70 0" 0.15; done; bekle 1; MON "mouse_button 1" 0.3; MON "mouse_button 0" 0.5; bekle 3
 $VM typetr "$ADRES
 "
-for n in 1 2 3 4 5 6; do bekle 25; $VM shot t_$n.png; done
+for n in 1 2 3 4 5 6; do bekle 30; $VM shot t_$n.png; done
 echo "--- seri son:"; tail -8 seri.log
 $VM quit

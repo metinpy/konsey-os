@@ -257,7 +257,166 @@ fn isaret_bas(cikti: &mut String, kod: usize) {
     }
 }
 
+/// Yerleşim satırları: `IZGARA_BAS`, her hücre için `HUCRE` + genişlik karakteri, `IZGARA_SON`.
+pub const IZGARA_BAS: char = '\u{E300}';
+pub const HUCRE: char = '\u{E301}';
+pub const IZGARA_SON: char = '\u{E302}';
+pub const SUTUN_ARASI: usize = 2;
+
+fn yerlesim_isareti(c: char) -> bool {
+    matches!(c, IZGARA_BAS | HUCRE | IZGARA_SON)
+}
+
+fn yerlesim_satiri(cikti: &mut String, c: char, ek: Option<u8>) {
+    if !cikti.ends_with('\n') && !cikti.is_empty() {
+        cikti.push('\n');
+    }
+    cikti.push(c);
+    if let Some(k) = ek {
+        cikti.push((b'0' + k.min(9)) as char);
+    }
+    cikti.push('\n');
+}
+
+enum Parca<'a> {
+    Satir(&'a str),
+    /// (CSS sütun sayısı ya da 0, hücreler)
+    Izgara(u8, Vec<Vec<Parca<'a>>>),
+}
+
+fn agac<'a>(satirlar: &mut core::iter::Peekable<core::str::Split<'a, char>>, derinlik: usize) -> Vec<Vec<Parca<'a>>> {
+    let mut hucreler: Vec<Vec<Parca<'a>>> = alloc::vec![Vec::new()];
+    while let Some(s) = satirlar.next() {
+        match s.chars().next() {
+            Some(IZGARA_BAS) => {
+                if derinlik < 6 {
+                    let k = s.chars().nth(1).and_then(|c| c.to_digit(10)).unwrap_or(0) as u8;
+                    let alt = agac(satirlar, derinlik + 1);
+                    hucreler.last_mut().unwrap().push(Parca::Izgara(k, alt));
+                }
+            }
+            Some(HUCRE) => hucreler.push(Vec::new()),
+            Some(IZGARA_SON) if derinlik > 0 => break,
+            Some(IZGARA_SON) => {}
+            _ => hucreler.last_mut().unwrap().push(Parca::Satir(s)),
+        }
+    }
+    hucreler
+}
+
+fn bos_mu(h: &[Parca]) -> bool {
+    h.iter().all(|p| match p {
+        Parca::Satir(s) => genislik_say(s.trim()) == 0 && !s.chars().any(|c| matches!(isaret_coz(c), Some(Isaret::Resim(_)))),
+        Parca::Izgara(_, a) => a.iter().all(|h| bos_mu(h)),
+    })
+}
+
+/// Sarılmadan en geniş satır.
+fn dogal(h: &[Parca]) -> usize {
+    h.iter()
+        .map(|p| match p {
+            Parca::Satir(s) => genislik_say(s.trim_end()),
+            Parca::Izgara(_, a) => a.iter().filter(|h| !bos_mu(h)).map(|h| dogal(h) + SUTUN_ARASI).sum::<usize>().saturating_sub(SUTUN_ARASI),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+struct Sarici {
+    satirlar: Vec<String>,
+    buyuk: bool,
+}
+
+impl Sarici {
+    fn yaz(&mut self, p: &[Parca], g: usize) {
+        for p in p {
+            match p {
+                Parca::Satir(mantiksal) => self.satir(mantiksal, g),
+                Parca::Izgara(k, hucreler) => self.izgara(*k, hucreler, g),
+            }
+        }
+    }
+
+    fn satir(&mut self, mantiksal: &str, g: usize) {
+        let m = mantiksal.trim_end();
+        if m.trim().is_empty() {
+            if self.satirlar.last().is_some_and(|s| !s.is_empty()) {
+                self.satirlar.push(String::new());
+            }
+            return;
+        }
+        // büyük başlık iki kat geniş çizilir: yarı sütunda sarılır
+        let basliklik = self.buyuk || m.contains(BASLIK_BAS);
+        if let Some(c) = m.chars().rev().find(|&c| c == BASLIK_BAS || c == BASLIK_SON) {
+            self.buyuk = c == BASLIK_BAS;
+        }
+        sar(m, if basliklik { (g / 2).max(10) } else { g.max(8) }, &mut self.satirlar);
+    }
+
+    fn izgara(&mut self, k: u8, hucreler: &[Vec<Parca>], g: usize) {
+        let dolu: Vec<&Vec<Parca>> = hucreler.iter().filter(|h| !bos_mu(h)).collect();
+        let n = dolu.len();
+        let ara = SUTUN_ARASI;
+        let dogallar: Vec<usize> = dolu.iter().map(|h| dogal(h).max(1)).collect();
+        // her satır: (hücre sırası, genişlik)
+        let mut duzen: Vec<Vec<(usize, usize)>> = Vec::new();
+        if n >= 2 && k == 0 {
+            if dogallar.iter().sum::<usize>() + ara * (n - 1) <= g {
+                duzen.push((0..n).map(|i| (i, dogallar[i])).collect());
+            } else if n <= 5 {
+                // kısa hücreler doğal genişliğinde kalır, artan uzunlara bölünür
+                let mut sira: Vec<usize> = (0..n).collect();
+                sira.sort_by_key(|&i| dogallar[i]);
+                let mut kalan = g.saturating_sub(ara * (n - 1));
+                let mut gen = alloc::vec![0usize; n];
+                for (s, &i) in sira.iter().enumerate() {
+                    gen[i] = dogallar[i].min(kalan / (n - s));
+                    kalan -= gen[i];
+                }
+                if (0..n).all(|i| gen[i] >= dogallar[i].min(20)) {
+                    duzen.push((0..n).map(|i| (i, gen[i])).collect());
+                }
+            }
+        }
+        if duzen.is_empty() && n >= 2 {
+            let istenen = if k == 0 { 3 } else { k as usize };
+            let s = istenen.min((g + ara) / (24 + ara)).min(n);
+            if s >= 2 {
+                let w = (g - ara * (s - 1)) / s;
+                duzen = (0..n).collect::<Vec<_>>().chunks(s).map(|c| c.iter().map(|&i| (i, w)).collect()).collect();
+            }
+        }
+        if duzen.is_empty() {
+            for h in dolu {
+                if self.satirlar.last().is_some_and(|s| !s.is_empty()) && h.len() > 1 {
+                    self.satirlar.push(String::new());
+                }
+                self.yaz(h, g);
+            }
+            return;
+        }
+        for (r, sira) in duzen.iter().enumerate() {
+            if r > 0 {
+                self.satirlar.push(String::new());
+            }
+            self.satirlar.push(String::from(IZGARA_BAS));
+            for &(i, w) in sira {
+                let mut h = String::from(HUCRE);
+                h.push(char::from_u32(w as u32 + 32).unwrap_or(' '));
+                self.satirlar.push(h);
+                let eski = core::mem::take(&mut self.buyuk);
+                self.yaz(dolu[i], w);
+                self.buyuk = eski;
+            }
+            self.satirlar.push(String::from(IZGARA_SON));
+        }
+    }
+}
+
 struct Oge {
+    duzen: bool,
+    /// Betiğin tıklanabilir dediği öğe.
+    tik: bool,
     k: OgeKimlik,
     gizli: bool,
     renk: Option<usize>,
@@ -394,6 +553,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
         }
     }
     let mut yigin: Vec<Oge> = Vec::new();
+    let mut tik_acik = false;
     let mut renkler: Vec<u32> = Vec::new();
     let (mut son_renk, mut son_zemin): (Option<usize>, Option<usize>) = (None, None);
     let mut cikti = String::new();
@@ -451,7 +611,17 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                 if kapanis {
                     if let Some(p) = yigin.iter().rposition(|o| o.k.ad == ad) {
                         let gizliydi = yigin[p].gizli;
-                        yigin.truncate(p);
+                        for o in yigin.drain(p..).rev() {
+                            if o.tik && core::mem::take(&mut tik_acik) {
+                                if aktif_baglanti.take().is_some() {
+                                    cikti.push(ISARET_SON);
+                                }
+                            }
+                            if o.duzen {
+                                yerlesim_satiri(&mut cikti, IZGARA_SON, None);
+                                (son_renk, son_zemin, bosluk_bekliyor) = (None, None, false);
+                            }
+                        }
                         if gizliydi {
                             if ad == "form" {
                                 formlar.extend(aktif_form.take());
@@ -497,8 +667,38 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                         Some(r) => palet_sirasi(&mut renkler, r),
                         None => ust_zemin,
                     };
-                    if !BOS_OGE.contains(&ad.as_str()) && !etiket.ends_with('/') && yigin.len() < 256 {
-                        yigin.push(Oge { k: kimlik, gizli, renk, zemin: z });
+                    if !gizli && yigin.last().is_some_and(|o| o.duzen) && !matches!(ad.as_str(), "script" | "style" | "br" | "template") {
+                        yerlesim_satiri(&mut cikti, HUCRE, None);
+                        (son_renk, son_zemin, bosluk_bekliyor) = (None, None, false);
+                    }
+                    let acilir = !BOS_OGE.contains(&ad.as_str()) && !etiket.ends_with('/') && yigin.len() < 256;
+                    // yan yana dizilim: CSS flex/grid ya da tablo satırı (resimler açıkken yok)
+                    let k = if ad == "tr" { Some(0) } else { h.duzen.filter(|_| !kok) }.filter(|_| acilir && !gizli && !resimli);
+                    if let Some(k) = k {
+                        yerlesim_satiri(&mut cikti, IZGARA_BAS, Some(k));
+                        (son_renk, son_zemin, bosluk_bekliyor) = (None, None, false);
+                    }
+                    let tik_no = oznitelik(etiket, "data-konsey-tik").filter(|_| !gizli && !tik_acik && aktif_baglanti.is_none());
+                    let tik = tik_no.is_some() && acilir;
+                    if let Some(n) = tik_no {
+                        if bosluk_bekliyor && !cikti.ends_with('\n') && !cikti.is_empty() && !cikti.ends_with(' ') {
+                            cikti.push(' ');
+                            bosluk_bekliyor = false;
+                        }
+                        isaret_bas(&mut cikti, baglantilar.len().min(KOD_KUTU - 1));
+                        baglantilar.push(alloc::format!("js-tik:{}", n));
+                        if tik {
+                            aktif_baglanti = Some(baglantilar.len() - 1);
+                            tik_acik = true;
+                        } else {
+                            // <input type=button> gibi içi boş öğe: etiketi değeri
+                            let d = oznitelik(etiket, "value").unwrap_or_else(|| String::from("Düğme"));
+                            cikti.push_str(&d);
+                            cikti.push(ISARET_SON);
+                        }
+                    }
+                    if acilir {
+                        yigin.push(Oge { duzen: k.is_some(), tik, k: kimlik, gizli, renk, zemin: z });
                     }
                     if gizli && !matches!(ad.as_str(), "script" | "style" | "noscript" | "template" | "select" | "title") {
                         // gizli de olsa form alanları gönderime katılır
@@ -751,7 +951,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                         }
                     }
                 }
-                "button" if isaretli => {
+                "button" if isaretli && !tik_acik => {
                     if kapanis {
                         if core::mem::take(&mut dugme_acik) {
                             cikti.push(ISARET_SON);
@@ -800,7 +1000,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
         let mut parca = varliklari_coz(parca);
         if isaretli {
             // sayfa metni kendi işaretlerini sokamasın
-            parca.retain(|c| isaret_coz(c).is_none());
+            parca.retain(|c| isaret_coz(c).is_none() && !yerlesim_isareti(c));
         }
         if baslikta {
             baslik.push_str(parca.trim());
@@ -833,27 +1033,17 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
             }
         }
     }
-    // satır kaydırma
-    let mut satirlar: Vec<String> = Vec::new();
-    let mut bos_sayisi = 0;
-    let mut buyuk = false;
-    for mantiksal in cikti.split('\n') {
-        let m = mantiksal.trim_end();
-        if m.trim().is_empty() {
-            bos_sayisi += 1;
-            if bos_sayisi <= 1 && !satirlar.is_empty() {
-                satirlar.push(String::new());
-            }
-            continue;
-        }
-        bos_sayisi = 0;
-        // büyük başlık iki kat geniş çizilir: yarı sütunda sarılır
-        let basliklik = buyuk || m.contains(BASLIK_BAS);
-        if let Some(c) = m.chars().rev().find(|&c| c == BASLIK_BAS || c == BASLIK_SON) {
-            buyuk = c == BASLIK_BAS;
-        }
-        sar(m, if basliklik { (genislik / 2).max(20) } else { genislik.max(20) }, &mut satirlar);
+    // satır kaydırma ve yerleşim
+    for _ in yigin.iter().filter(|o| o.duzen) {
+        yerlesim_satiri(&mut cikti, IZGARA_SON, None);
     }
+    let mut parcalar = cikti.split('\n').peekable();
+    let kok = agac(&mut parcalar, 0);
+    let mut sarici = Sarici { satirlar: Vec::new(), buyuk: false };
+    for h in &kok {
+        sarici.yaz(h, genislik.max(20));
+    }
+    let mut satirlar = sarici.satirlar;
     while satirlar.last().map_or(false, |s| s.is_empty()) {
         satirlar.pop();
     }

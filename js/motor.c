@@ -621,6 +621,20 @@ static void calistir(JSContext *c, const char *kod, size_t n, const char *ad)
     JS_FreeValue(c, v);
 }
 
+static void zamanlayicilar(JSRuntime *rt, JSContext *c)
+{
+    for (int tur = 0; tur < 200 && !kes(rt, NULL); tur++) {
+        JSValue v = JS_Eval(c, "__zamanlayici()", 15, "zaman", JS_EVAL_TYPE_GLOBAL);
+        int devam = !JS_IsException(v) && JS_ToBool(c, v) > 0;
+        if (JS_IsException(v))
+            hata_yaz(c);
+        JS_FreeValue(c, v);
+        isler(rt);
+        if (!devam)
+            break;
+    }
+}
+
 __attribute__((noreturn, force_align_arg_pointer)) void _start(uint64_t unix_baslangic)
 {
     const unsigned char *p = GIRDI;
@@ -635,6 +649,9 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(uint64_t unix_bas
     url = parca_al(&p, &url_n);
     memcpy(&betik_sayisi, p, 4);
     p += 4;
+    const unsigned char *ek = p;
+    for (uint32_t i = 0; i < betik_sayisi; i++)
+        parca_al(&ek, &n);
 
     JSRuntime *rt = JS_NewRuntime();
     if (!rt)
@@ -649,6 +666,17 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(uint64_t unix_bas
     JS_SetPropertyStr(c, g, "__html", JS_NewStringLen(c, html, html_n));
     JS_SetPropertyStr(c, g, "__adres", JS_NewStringLen(c, url, url_n));
     calistir(c, "__kur()", 7, "kur");
+    uint32_t adet;
+    memcpy(&adet, ek, 4);
+    ek += 4;
+    for (uint32_t i = 0; i < adet; i++) {
+        size_t un, yn;
+        const char *u = parca_al(&ek, &un);
+        const char *y = parca_al(&ek, &yn);
+        JS_SetPropertyStr(c, g, "__u", JS_NewStringLen(c, u, un));
+        JS_SetPropertyStr(c, g, "__y", JS_NewStringLen(c, y, yn));
+        calistir(c, "__yanit(__u,__y)", 16, "yanit");
+    }
     /* süre sınırı yalnızca sayfa betiklerine uygulanır */
     JS_SetInterruptHandler(rt, kes, NULL);
     for (uint32_t i = 0; i < betik_sayisi; i++) {
@@ -662,15 +690,15 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(uint64_t unix_bas
     }
     calistir(c, "__olaylar()", 11, "olay");
     isler(rt);
-    for (int tur = 0; tur < 200 && !kes(rt, NULL); tur++) {
-        JSValue v = JS_Eval(c, "__zamanlayici()", 15, "zaman", JS_EVAL_TYPE_GLOBAL);
-        int devam = !JS_IsException(v) && JS_ToBool(c, v) > 0;
-        if (JS_IsException(v))
-            hata_yaz(c);
-        JS_FreeValue(c, v);
+    zamanlayicilar(rt, c);
+    memcpy(&adet, ek, 4);
+    ek += 4;
+    for (uint32_t i = 0; i < adet && !kes(rt, NULL); i++) {
+        const char *t = parca_al(&ek, &n);
+        JS_SetPropertyStr(c, g, "__t", JS_NewStringLen(c, t, n));
+        calistir(c, "__tikla(__t)", 12, "tik");
         isler(rt);
-        if (!devam)
-            break;
+        zamanlayicilar(rt, c);
     }
     /* serileştirme süre sınırına takılmasın */
     JS_SetInterruptHandler(rt, NULL, NULL);

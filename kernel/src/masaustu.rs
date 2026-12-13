@@ -687,6 +687,10 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
             t.dikdortgen(p.x + o, ly.saturating_sub(2 * o), p.g.saturating_sub(2 * o), 20 * o, zemin);
         }
         let baglanti = if tarayici::parlaklik(zemin) < 128 { 0x8ab4f8 } else { 0x1a0dab };
+        for &(bas, son, z) in &s.zeminler {
+            t.dikdortgen(x + bas * cw, ly.saturating_sub(2 * o), son.min(sutun).saturating_sub(bas) * cw, 20 * o, z);
+        }
+        let zemin_de = |i: usize| s.zeminler.iter().rev().find(|z| z.0 <= i && i < z.1).map_or(zemin, |z| z.2);
         // renk parçaları ayrı ayrı çizilir
         let harfler: Vec<char> = metin.chars().collect();
         let mut i = 0;
@@ -696,15 +700,21 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
                 Some(r) => r.1,
                 None => s.renkler.iter().map(|r| r.0).filter(|&b| b > i).min().unwrap_or(harfler.len()),
             }
+            .min(s.zeminler.iter().flat_map(|z| [z.0, z.1]).filter(|&b| b > i).min().unwrap_or(harfler.len()))
             .min(harfler.len());
             let parca: String = harfler[i..son].iter().collect();
-            let renk = okunur(ozel.map_or(b.yazi_rengi, |r| r.2), zemin);
+            let renk = okunur(ozel.map_or(b.yazi_rengi, |r| r.2), zemin_de(i));
             t.yazi(x + i * cw, ly, &parca, renk, oz);
             if s.baslik {
                 // kalın görünüm: bir piksel kaydırıp yeniden çiz
                 t.yazi(x + i * cw + o, ly, &parca, renk, oz);
             }
             i = son;
+        }
+        for &(bas, son) in &s.kalinlar {
+            let parca: String = harfler.iter().take(son).skip(bas).collect();
+            let renk = s.renkler.iter().find(|r| r.0 <= bas && bas < r.1).map_or(b.yazi_rengi, |r| r.2);
+            t.yazi(x + bas * cw + o, ly, &parca, okunur(renk, zemin_de(bas)), oz);
         }
         for &(bas, son, kod) in &s.baglar {
             if bas >= sutun / z {
@@ -733,7 +743,9 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
                     t.dikdortgen(px + cw + w + o, ly, 2 * o, 16 * o, 0x1a73e8);
                 }
             } else {
-                let baglanti = s.renkler.iter().find(|r| r.0 <= bas && bas < r.1).map_or(baglanti, |r| okunur(r.2, zemin));
+                let zemin = zemin_de(bas);
+                let varsayilan = if tarayici::parlaklik(zemin) < 128 { 0x8ab4f8 } else { 0x1a0dab };
+                let baglanti = s.renkler.iter().find(|r| r.0 <= bas && bas < r.1).map_or(varsayilan, |r| okunur(r.2, zemin));
                 t.dikdortgen(px, ly, pg, 17 * oz, zemin);
                 t.yazi(px, ly, &parca, baglanti, oz);
                 if s.baslik {

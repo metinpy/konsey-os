@@ -30,6 +30,8 @@ enum Ozellik {
     Renk,
     Zemin,
     Hizalama,
+    FlexYonu,
+    Sutunlar,
 }
 
 struct Kural {
@@ -54,6 +56,8 @@ pub struct Hesap {
     pub renk: Option<u32>,
     pub zemin: Option<u32>,
     pub orta: Option<bool>,
+    /// Çocukları yan yana dizilir: `Some(0)` esnek satır, `Some(n)` n sütunlu ızgara.
+    pub duzen: Option<u8>,
 }
 
 fn bilesik_ayristir(s: &str) -> Option<Bilesik> {
@@ -190,6 +194,8 @@ impl Stil {
                 "color" => Ozellik::Renk,
                 "background" | "background-color" => Ozellik::Zemin,
                 "text-align" => Ozellik::Hizalama,
+                "flex-direction" => Ozellik::FlexYonu,
+                "grid-template-columns" => Ozellik::Sutunlar,
                 "clip" | "clip-path" => {
                     kirpik |= deger.starts_with("rect(0") || deger.starts_with("inset(50%");
                     continue;
@@ -314,6 +320,8 @@ impl Stil {
         let mut renk: Option<(bool, String)> = None;
         let mut zemin: Option<(bool, String)> = None;
         let mut hizalama: Option<(bool, String)> = None;
+        let mut yon: Option<(bool, String)> = None;
+        let mut sutunlar: Option<(bool, String)> = None;
         let mut uygula = |ozellik: Ozellik, deger: &str, onemli: bool| {
             let hedef = match ozellik {
                 Ozellik::Gorunum => &mut gorunum,
@@ -321,6 +329,8 @@ impl Stil {
                 Ozellik::Renk => &mut renk,
                 Ozellik::Zemin => &mut zemin,
                 Ozellik::Hizalama => &mut hizalama,
+                Ozellik::FlexYonu => &mut yon,
+                Ozellik::Sutunlar => &mut sutunlar,
             };
             if onemli || !hedef.as_ref().is_some_and(|h| h.0) {
                 *hedef = Some((onemli, deger.to_string()));
@@ -339,6 +349,8 @@ impl Stil {
                     "color" => Ozellik::Renk,
                     "background" | "background-color" => Ozellik::Zemin,
                     "text-align" => Ozellik::Hizalama,
+                    "flex-direction" => Ozellik::FlexYonu,
+                    "grid-template-columns" => Ozellik::Sutunlar,
                     _ => continue,
                 };
                 let deger = deger.trim();
@@ -346,13 +358,42 @@ impl Stil {
             }
         }
         let coz = |v: &Option<(bool, String)>| v.as_ref().map(|v| self.degiskenleri_coz(&v.1).to_ascii_lowercase());
+        let duzen = match coz(&gorunum).as_deref() {
+            Some("flex" | "inline-flex") if !coz(&yon).is_some_and(|y| y.starts_with("column")) => Some(0),
+            Some("grid" | "inline-grid") => coz(&sutunlar).map(|s| sutun_say(&s)).filter(|&n| n != 1),
+            _ => None,
+        };
         Hesap {
+            duzen,
             gizli: coz(&gorunum).is_some_and(|v| v == "none") || coz(&gorunurluk).is_some_and(|v| v == "hidden"),
             renk: coz(&renk).and_then(|v| renk_coz(&v)),
             zemin: coz(&zemin).and_then(|v| zemin_coz(&v)),
             orta: coz(&hizalama).map(|v| v == "center"),
         }
     }
+}
+
+/// `grid-template-columns` sütun sayısı; `auto-fit` gibi belirsizse 0.
+fn sutun_say(s: &str) -> u8 {
+    if let Some(ic) = s.trim().strip_prefix("repeat(") {
+        return ic.split(',').next().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    }
+    let mut derinlik = 0;
+    let (mut n, mut icinde) = (0u8, false);
+    for c in s.chars() {
+        match c {
+            '(' => derinlik += 1,
+            ')' => derinlik -= 1,
+            c if c.is_whitespace() && derinlik == 0 => icinde = false,
+            _ => {
+                if !icinde {
+                    n = n.saturating_add(1);
+                    icinde = true;
+                }
+            }
+        }
+    }
+    n
 }
 
 fn bilesik_uyar(b: &Bilesik, o: &OgeKimlik) -> bool {

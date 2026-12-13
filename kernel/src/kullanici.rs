@@ -653,6 +653,7 @@ pub fn motor_sinamasi() -> bool {
     girdi.extend_from_slice(&(KOD.len() as u32).to_le_bytes());
     girdi.extend_from_slice(KOD.as_bytes());
     girdi.push(0);
+    girdi.extend_from_slice(&[0; 8]); // yanıt ve tıklama yok
     match motor_calistir(&girdi, 1_700_000_000_000) {
         Ok(v) => {
             let v = alloc::string::String::from_utf8_lossy(&v);

@@ -49,6 +49,9 @@ pub struct Satir {
     pub renkler: Vec<(usize, usize, u32)>,
     /// Satırın blok zemini.
     pub zemin: Option<u32>,
+    /// Yan yana sütunlardan gelen satırda: (başlangıç, bitiş) kalın ve zeminli parçalar.
+    pub kalinlar: Vec<(usize, usize)>,
+    pub zeminler: Vec<(usize, usize, u32)>,
 }
 
 /// Resim kutusunun kapladığı satır sayısı.
@@ -372,7 +375,7 @@ fn goster(t: &mut Tarayici, metin: &str, host: &str, yol: &str, stiller: &[(Stri
     let s = html::metne_cevir_isaretli(metin, t.sutun, taban, t.resimler_acik, stiller);
     t.baglantilar = s.baglantilar.iter().map(|b| html::yonlendirme_coz(b)).collect();
     t.baslik = s.baslik;
-    t.satirlar = satirlari_ayir(&s.satirlar, &s.renkler);
+    t.satirlar = yerlestir(&s.satirlar, &mut 0, &s.renkler);
     t.degerler = s.formlar.iter().map(|f| f.alanlar.iter().map(|a| a.1.clone()).collect()).collect();
     t.formlar = s.formlar;
     t.kontroller = s.kontroller;
@@ -391,6 +394,67 @@ fn goster(t: &mut Tarayici, metin: &str, host: &str, yol: &str, stiller: &[(Stri
 
 pub fn parlaklik(c: u32) -> u32 {
     ((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255)) / 10
+}
+
+/// Yerleşim satırlarını çözer: hücreler ayrı ayrı işlenip yan yana birleştirilir.
+fn yerlestir(ham: &[String], i: &mut usize, palet: &[u32]) -> Vec<Satir> {
+    let mut v = Vec::new();
+    let mut duz = *i;
+    while *i < ham.len() {
+        match ham[*i].chars().next() {
+            Some(html::IZGARA_BAS) => {
+                v.extend(satirlari_ayir(&ham[duz..*i], palet));
+                *i += 1;
+                let mut hucreler: Vec<(usize, Vec<Satir>)> = Vec::new();
+                while *i < ham.len() && ham[*i].starts_with(html::HUCRE) {
+                    let g = ham[*i].chars().nth(1).map_or(0, |c| (c as usize).saturating_sub(32));
+                    *i += 1;
+                    hucreler.push((g, yerlestir(ham, i, palet)));
+                }
+                if ham.get(*i).is_some_and(|s| s.starts_with(html::IZGARA_SON)) {
+                    *i += 1;
+                }
+                v.extend(birlestir(hucreler));
+                duz = *i;
+            }
+            Some(html::HUCRE | html::IZGARA_SON) => break,
+            _ => *i += 1,
+        }
+    }
+    v.extend(satirlari_ayir(&ham[duz..*i], palet));
+    v
+}
+
+fn birlestir(hucreler: Vec<(usize, Vec<Satir>)>) -> Vec<Satir> {
+    let mut v: Vec<Satir> = Vec::new();
+    let mut x = 0;
+    for (g, satirlar) in hucreler {
+        let ilk = satirlar.iter().position(|s| !s.metin.is_empty()).unwrap_or(satirlar.len());
+        let son = satirlar.iter().rposition(|s| !s.metin.is_empty()).map_or(ilk, |n| n + 1);
+        for (r, s) in satirlar.into_iter().skip(ilk).take(son - ilk).enumerate() {
+            while v.len() <= r {
+                v.push(bos_satir());
+            }
+            let hedef = &mut v[r];
+            let boy = s.metin.chars().count();
+            let kay = x + if s.orta { g.saturating_sub(boy) / 2 } else { 0 };
+            let var = hedef.metin.chars().count();
+            hedef.metin.extend(core::iter::repeat(' ').take(kay.saturating_sub(var)));
+            hedef.metin.push_str(&s.metin);
+            hedef.baglar.extend(s.baglar.iter().map(|b| (b.0 + kay, b.1 + kay, b.2)));
+            hedef.renkler.extend(s.renkler.iter().map(|b| (b.0 + kay, b.1 + kay, b.2)));
+            if (s.baslik || s.buyuk) && boy > 0 {
+                hedef.kalinlar.push((kay, kay + boy));
+            }
+            hedef.kalinlar.extend(s.kalinlar.iter().map(|b| (b.0 + kay, b.1 + kay)));
+            if let Some(z) = s.zemin {
+                hedef.zeminler.push((x, x + g, z));
+            }
+            hedef.zeminler.extend(s.zeminler.iter().map(|b| (b.0 + kay, b.1 + kay, b.2)));
+        }
+        x += g + html::SUTUN_ARASI;
+    }
+    v
 }
 
 /// İşaret karakterlerini satırlardan ayıklar; bağlantı birden çok satıra taşabilir.
@@ -491,7 +555,7 @@ fn satirlari_ayir(ham: &[String], palet: &[u32]) -> Vec<Satir> {
             continue;
         }
         let buyuk = buyuk && !metin.is_empty();
-        v.push(Satir { metin, baglar, baslik, buyuk, orta, resim: resim_no, renkler, zemin: satir_zemini });
+        v.push(Satir { metin, baglar, baslik, buyuk, orta, resim: resim_no, renkler, zemin: satir_zemini, kalinlar: Vec::new(), zeminler: Vec::new() });
         if buyuk {
             v.push(Satir { zemin: satir_zemini, ..bos_satir() });
         }
@@ -519,7 +583,7 @@ fn satirlari_ayir(ham: &[String], palet: &[u32]) -> Vec<Satir> {
 }
 
 fn bos_satir() -> Satir {
-    Satir { metin: String::new(), baglar: Vec::new(), baslik: false, buyuk: false, orta: false, resim: None, renkler: Vec::new(), zemin: None }
+    Satir { metin: String::new(), baglar: Vec::new(), baslik: false, buyuk: false, orta: false, resim: None, renkler: Vec::new(), zemin: None, kalinlar: Vec::new(), zeminler: Vec::new() }
 }
 
 /// Adres kutusundaki metin adres mi, arama mı?
@@ -597,7 +661,30 @@ pub fn git() {
     iste(&mut t, h, true);
 }
 
+/// JavaScript ile açılan sayfanın yeniden çalıştırılabilmesi için saklananlar.
+#[derive(Clone)]
+struct JsOturumu {
+    sayfa_no: u32,
+    metin: String,
+    url: String,
+    host: String,
+    yol: String,
+    kodlar: Vec<String>,
+    stiller: Vec<(String, String)>,
+    /// (adres, yanıt); alınamayan için `None`.
+    yanitlar: Vec<(String, Option<String>)>,
+    tiklar: Vec<String>,
+}
+
+static JS_OTURUMU: Mutex<Option<JsOturumu>> = Mutex::new(None);
+static TIK: Mutex<Option<String>> = Mutex::new(None);
+
 pub fn baglanti_ac(n: usize) {
+    let tik = TARAYICI.lock().baglantilar.get(n).and_then(|b| b.strip_prefix("js-tik:").map(String::from));
+    if let Some(no) = tik {
+        *TIK.lock() = Some(no);
+        return;
+    }
     let mut t = TARAYICI.lock();
     let Some(url) = t.baglantilar.get(n).cloned() else { return };
     t.ileri.clear();
@@ -1189,6 +1276,8 @@ impl Oynatma {
 /// değerleri, resimler ve inen video bırakılır; süren istekler yarıda kesilir. Giriş rölesi bilerek değişmez.
 pub fn yeni_kimlik() {
     tor_https::cerezleri_sil();
+    *JS_OTURUMU.lock() = None;
+    *TIK.lock() = None;
     akis_sifirla();
     let mut t = TARAYICI.lock();
     IPTAL.fetch_add(1, Ordering::SeqCst);
@@ -1232,6 +1321,11 @@ async fn ag_gorevi() {
             oynatma = None;
             akis_sifirla();
             oynatma = crate::tor_akis::kimlikle(iptalli(getir(hedef, gecmise, govde))).await.flatten().flatten();
+            continue;
+        }
+        let tik = TIK.lock().take();
+        if let Some(no) = tik {
+            crate::tor_akis::kimlikle(iptalli(tikla(no))).await;
             continue;
         }
         let sayfa = TARAYICI.lock().sayfa_no;
@@ -1282,11 +1376,24 @@ const BETIK_SURESI_MS: u64 = 40_000;
 const IZLEYICILER: [&str; 8] =
     ["googletagmanager.", "google-analytics.", "doubleclick.", "connect.facebook.", "hotjar.", "clarity.ms", "cloudflareinsights.", "performance.radar.cloudflare."];
 
-/// Sayfanın betiklerini (ayrı, korumalı süreçte) çalıştırır; başarırsa betiklerin değiştirdiği HTML'i döndürür.
-async fn betikleri_calistir(o: &crate::tor_dizin::Onyukleme, metin: &str, adres: &str, taban: (&str, &str)) -> Result<Option<String>, &'static str> {
+const EN_COK_ISTEK: usize = 8;
+const ISTEK_TURU: usize = 3;
+
+/// Betikler yalnızca sayfanın kendi sitesinden (son iki etiket aynı) veri isteyebilir.
+fn ayni_site(a: &str, b: &str) -> bool {
+    let kok = |h: &str| {
+        let mut p: Vec<&str> = h.rsplit('.').take(2).collect();
+        p.reverse();
+        p.join(".")
+    };
+    kok(a) == kok(b)
+}
+
+/// Sayfanın betiklerini toplar.
+async fn betikleri_topla(o: &crate::tor_dizin::Onyukleme, metin: &str, taban: (&str, &str)) -> Vec<String> {
     let liste = html::betikler(metin, Some(taban));
     if liste.is_empty() {
-        return Ok(None);
+        return Vec::new();
     }
     {
         let mut t = TARAYICI.lock();
@@ -1315,6 +1422,17 @@ async fn betikleri_calistir(o: &crate::tor_dizin::Onyukleme, metin: &str, adres:
         toplam += kod.len();
         kodlar.push(if toplam > EN_COK_BETIK_BAYT { String::new() } else { kod });
     }
+    kodlar
+}
+
+/// Motorun çıktısı: baştaki `\u{1}istek adres` / `\u{1}git adres` satırları ve HTML.
+struct MotorSonucu {
+    html: String,
+    istekler: Vec<String>,
+    git: Option<String>,
+}
+
+async fn motoru_calistir(j: &JsOturumu) -> Result<MotorSonucu, &'static str> {
     {
         let mut t = TARAYICI.lock();
         t.durum = "Sayfa betikleri çalıştırılıyor...".to_string();
@@ -1322,24 +1440,120 @@ async fn betikleri_calistir(o: &crate::tor_dizin::Onyukleme, metin: &str, adres:
     }
     gorev::uyku_ms(60).await; // durum yazısı çizilsin
     let mut girdi = Vec::new();
-    let mut ekle = |v: &mut Vec<u8>, s: &str| {
+    let ekle = |v: &mut Vec<u8>, s: &str| {
         v.extend_from_slice(&(s.len() as u32).to_le_bytes());
         v.extend_from_slice(s.as_bytes());
         v.push(0);
     };
     ekle(&mut girdi, DOM_JS);
-    ekle(&mut girdi, metin);
-    ekle(&mut girdi, adres);
-    girdi.extend_from_slice(&(kodlar.len() as u32).to_le_bytes());
-    for k in &kodlar {
+    ekle(&mut girdi, &j.metin);
+    ekle(&mut girdi, &j.url);
+    girdi.extend_from_slice(&(j.kodlar.len() as u32).to_le_bytes());
+    for k in &j.kodlar {
         ekle(&mut girdi, k);
+    }
+    girdi.extend_from_slice(&(j.yanitlar.len() as u32).to_le_bytes());
+    for (u, y) in &j.yanitlar {
+        ekle(&mut girdi, u);
+        // baştaki karakter: 1 alındı, 0 alınamadı
+        ekle(&mut girdi, &match y {
+            Some(y) => format!("1{}", y),
+            None => String::from("0"),
+        });
+    }
+    girdi.extend_from_slice(&(j.tiklar.len() as u32).to_le_bytes());
+    for t in &j.tiklar {
+        ekle(&mut girdi, t);
     }
     // saat betiklere dakikaya yuvarlanmış verilir
     let unix_ms = crate::zaman::simdi_unix() / 60 * 60_000;
     let once = gorev::simdi_ms();
     let v = crate::kullanici::motor_calistir(&girdi, unix_ms)?;
     crate::seri_yazdirln!("[tarayici] betikler {} ms, {} bayt", gorev::simdi_ms() - once, v.len());
-    Ok(Some(String::from_utf8_lossy(&v).into_owned()))
+    let v = String::from_utf8_lossy(&v);
+    let mut r = MotorSonucu { html: String::new(), istekler: Vec::new(), git: None };
+    let mut kalan: &str = &v;
+    while let Some(s) = kalan.strip_prefix('\u{1}') {
+        let (satir, sonrasi) = s.split_once('\n').unwrap_or((s, ""));
+        if let Some(u) = satir.strip_prefix("istek ") {
+            r.istekler.push(u.to_string());
+        } else if let Some(u) = satir.strip_prefix("git ") {
+            r.git = Some(u.to_string());
+        }
+        kalan = sonrasi;
+    }
+    r.html = kalan.to_string();
+    Ok(r)
+}
+
+/// Motoru çalıştırır; betiklerin istediği veriyi (aynı siteden, yalnızca GET) alıp yeniden çalıştırır.
+async fn betikleri_isle(o: &crate::tor_dizin::Onyukleme, j: &mut JsOturumu) -> Result<MotorSonucu, &'static str> {
+    let mut tur = 0;
+    loop {
+        let r = motoru_calistir(j).await?;
+        let yeni: Vec<String> = r.istekler.iter().filter(|u| !j.yanitlar.iter().any(|y| &y.0 == *u)).cloned().collect();
+        if yeni.is_empty() || tur == ISTEK_TURU || j.yanitlar.len() >= EN_COK_ISTEK {
+            return Ok(r);
+        }
+        tur += 1;
+        {
+            let mut t = TARAYICI.lock();
+            t.durum = "Sayfanın verileri yükleniyor...".to_string();
+            t.surum += 1;
+        }
+        for u in yeni {
+            if j.yanitlar.len() >= EN_COK_ISTEK {
+                break;
+            }
+            let izinli = html::url_ayristir(&u).is_some_and(|(h, _, _)| u.starts_with("https://") && ayni_site(&h, &j.host));
+            let mut yanit = None;
+            if izinli {
+                if let Some(Some(v)) = gorev::zaman_asimi(30_000, tor_https::resim_getir(o, &u, 600 * 1024)).await {
+                    crate::seri_yazdirln!("[tarayici] veri {} ({} bayt)", u, v.len());
+                    yanit = Some(String::from_utf8_lossy(&v).into_owned());
+                }
+            } else {
+                crate::seri_yazdirln!("[tarayici] veri isteği reddedildi (başka site): {}", u);
+            }
+            j.yanitlar.push((u, yanit));
+        }
+    }
+}
+
+/// Betiğin istediği yönlendirme: yalnızca https.
+fn betik_yonlendirdi(u: String) {
+    if u.starts_with("https://") {
+        TARAYICI.lock().istek = Some((u, true, None));
+    }
+}
+
+/// Tıklanan öğe için sayfanın betikleri baştan, tıklamalar tekrarlanarak çalıştırılır.
+async fn tikla(no: String) {
+    let Some(mut j) = JS_OTURUMU.lock().clone() else { return };
+    if TARAYICI.lock().sayfa_no != j.sayfa_no {
+        bitir("Bu sekmedeki sayfa değişti: tıklamak için yenileyin.".to_string());
+        return;
+    }
+    let Some(o) = crate::kabuk::tor_onyukleme() else { return };
+    let _kilit = ag_kilidi().await;
+    j.tiklar.push(no);
+    match betikleri_isle(&o, &mut j).await {
+        Ok(r) => {
+            if let Some(u) = r.git {
+                betik_yonlendirdi(u);
+                return;
+            }
+            let mut t = TARAYICI.lock();
+            let kaydirma = t.kaydirma;
+            goster(&mut t, &r.html, &j.host, &j.yol, &j.stiller);
+            t.kaydirma = kaydirma.min(t.satirlar.len().saturating_sub(1));
+            t.durum = j.url.clone();
+            t.surum += 1;
+            j.sayfa_no = t.sayfa_no;
+            *JS_OTURUMU.lock() = Some(j);
+        }
+        Err(e) => bitir(format!("JavaScript: {}.", e)),
+    }
 }
 
 const EN_COK_STIL: usize = 5;
@@ -1451,19 +1665,42 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
     let stiller = if html_mi && !host.is_empty() { stilleri_getir(&o, &metin, (&host, &yol)).await } else { Vec::new() };
     let mut metin = metin;
     let mut js_notu = String::new();
+    let mut oturum: Option<JsOturumu> = None;
+    let mut yonlendir: Option<String> = None;
     if html_mi && !host.is_empty() && TARAYICI.lock().js_acik {
-        match betikleri_calistir(&o, &metin, &son_url, (&host, &yol)).await {
-            Ok(Some(yeni)) => metin = yeni,
-            Ok(None) => {}
-            Err(e) => {
-                crate::seri_yazdirln!("[tarayici] betik hatası: {}", e);
-                js_notu = format!("JavaScript: {}. ", e);
+        let kodlar = betikleri_topla(&o, &metin, (&host, &yol)).await;
+        if !kodlar.is_empty() {
+            let mut j = JsOturumu {
+                sayfa_no: 0,
+                metin: metin.clone(),
+                url: son_url.clone(),
+                host: host.clone(),
+                yol: yol.clone(),
+                kodlar,
+                stiller: stiller.clone(),
+                yanitlar: Vec::new(),
+                tiklar: Vec::new(),
+            };
+            match betikleri_isle(&o, &mut j).await {
+                Ok(r) => {
+                    metin = r.html;
+                    yonlendir = r.git;
+                    oturum = Some(j);
+                }
+                Err(e) => {
+                    crate::seri_yazdirln!("[tarayici] betik hatası: {}", e);
+                    js_notu = format!("JavaScript: {}. ", e);
+                }
             }
         }
     }
     let mut t = TARAYICI.lock();
     if html_mi {
         goster(&mut t, &metin, &host, &yol, &stiller);
+        if let Some(mut j) = oturum {
+            j.sayfa_no = t.sayfa_no;
+            *JS_OTURUMU.lock() = Some(j);
+        }
     } else {
         // düz metin: etiket yorumlanmaz, yalnızca satırlara bölünür
         let g = t.sutun.max(10);
@@ -1508,6 +1745,9 @@ async fn getir(hedef: String, gecmise: bool, govde: Option<Vec<u8>>) -> Option<O
     let sure = gorev::simdi_ms().saturating_sub(basla);
     crate::seri_yazdirln!("[tarayici] {} {} ms", son_url, sure);
     let kod_notu = if kod == 200 { String::new() } else { format!("HTTP {}: ", kod) };
+    if let Some(u) = yonlendir.filter(|u| u.starts_with("https://") && *u != son_url) {
+        t.istek = Some((u, true, None));
+    }
     t.durum = format!("{}{}{}  ({}.{} sn)", js_notu, kod_notu, son_url, sure / 1000, sure % 1000 / 100);
     t.yukleniyor = false;
     t.surum += 1;

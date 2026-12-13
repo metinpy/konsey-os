@@ -237,3 +237,11 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - QuickJS 2026-06-04 (MIT, `vendor/quickjs`) + `js/motor.c` + `js/dom.js`: ring 3'te tek atımlık süreç; 64 MiB yığıt, 4 s yumuşak ve 12 s sert süre sınırı, ağ erişimi yok. `kernel/build.rs` gcc ile derler.
 - QEMU'da ölçülen: açılış sınaması (DOM değiştirme, matematik) geçti; sonsuz döngü iki sınırda da durdu; quotes.toscrape.com/js/ gerçek Tor üzerinden jQuery ile çizildi.
 - Sınanmayan: gerçek donanım; sık kullanılan büyük sitelerle uyumluluk. İzolasyonun KPTI sınırı `kullanici.rs` başında yazılıdır.
+
+## Güncelleme 27: tıklama, veri çekme, sütunlar
+
+- Tıklama: betik bağlamı saklanmaz; sayfa ve betikler baştan çalıştırılıp tıklamalar sırayla tekrarlanır.
+- fetch/XHR: yalnızca GET, https, aynı site; en çok 8 istek, 3 tur. İsteği çekirdek Tor üzerinden yapar, motorun ağ erişimi yoktur.
+- Sütunlar: CSS flex/grid ve tablo satırları.
+- QEMU + gerçek Tor ile ölçülen: quotes.toscrape.com/scroll (XHR), Hacker News (sütun), geçici bir düğmeyle gerçek fare tıklaması.
+- Sınanmayan: yerel `onclick` kullanan gerçek bir sitede tıklama, yeni sekmeler arasında tıklama, gerçek donanım.
