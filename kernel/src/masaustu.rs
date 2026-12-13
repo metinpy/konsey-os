@@ -507,6 +507,15 @@ fn sayfa_alani(d: &Durum, p: &Pencere) -> (usize, usize, usize, usize) {
     (p.x + 14 * o, y, sutun, satir)
 }
 
+/// Yazı alanı: sayfa alanının ortalanmış, okunacak genişlikteki sütunu (geniş ekranda satırlar uzamasın).
+fn metin_alani(d: &Durum, p: &Pencere) -> (usize, usize, usize, usize) {
+    let (x, y, sutun, satir) = sayfa_alani(d, p);
+    let dar = sutun.min(EN_GENIS_SATIR);
+    (x + (sutun - dar) / 2 * Tuval::yazi_genislik("m", d.o).max(1), y, dar, satir)
+}
+
+const EN_GENIS_SATIR: usize = 110;
+
 fn arac_cubugu_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
     let o = d.o;
     let (geri, yenile, adres) = arac_kutulari(d, p);
@@ -566,6 +575,7 @@ fn sayfa_ciz(t: &mut Tuval, d: &Durum, p: &Pencere) {
         let (cx, cy, cg, ch) = cubuk_kutusu(d, p);
         cubuk_ciz(t, cx, cy, cg, ch, b.video_konum, b.video_sure);
     }
+    let (x, _, sutun, _) = metin_alani(d, p);
     for (i, s) in b.satirlar.iter().skip(b.kaydirma).take(satir).enumerate() {
         let ly = y + i * 20 * o;
         let metin: String = s.metin.chars().take(sutun).collect();
@@ -965,6 +975,12 @@ fn tarayici_tikla(d: &Durum) {
             TARAYICI.lock().video_kisayol = true;
             return;
         }
+        let (x, _, sutun, _) = metin_alani(d, p);
+        if !icinde(d.fx, d.fy, x, y, sutun * Tuval::yazi_genislik("m", o), satir * 20 * o) {
+            TARAYICI.lock().odak = None;
+            tarayici_yenile(d, false, true);
+            return;
+        }
         let sira = (d.fy as usize - y) / (20 * o);
         let kolon = (d.fx as usize - x) / Tuval::yazi_genislik("m", o).max(1);
         let bag = {
@@ -1149,7 +1165,7 @@ fn pencere_olustur(d: &Durum, tur: PTur) -> Pencere {
         let g = (d.w * 82 / 100).max(d.w.min(640 * o)).min(d.w.saturating_sub(16 * o));
         let h = d.h.saturating_sub(d.panel_h + d.dock_h + 14 * o);
         let p = Pencere { tur, x: (d.w - g) / 2, y: d.panel_h + 6 * o, g, h, satirlar };
-        tarayici::hazirla(sayfa_alani(d, &p).2);
+        tarayici::hazirla(metin_alani(d, &p).2);
         return p;
     }
     let en_uzun = satirlar.iter().map(|(s, _)| Tuval::yazi_genislik(s, o)).max().unwrap_or(0);

@@ -272,6 +272,8 @@ fn iste(t: &mut Tarayici, hedef: String, gecmise: bool) {
         t.surum += 1;
         return;
     }
+    // yeni sayfa gelene kadar eski video ekranda kalmasın
+    t.video = None;
     t.istek = Some((hedef, gecmise, None));
     t.durum = "Sırada...".to_string();
     t.yukleniyor = true;

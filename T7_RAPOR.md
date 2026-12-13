@@ -205,3 +205,9 @@ Hâlâ açık: gerçek donanım denemesi, üçüncü taraf denetimi, RTL8125/Wi-
 - Tarayıcı düğmesi ve `yenikimlik` komutu. Devre havuzu kimlik numarasıyla işaretlenir: istek anında kullanımda olan devre sonradan havuza dönmez; tarayıcının süren istekleri yarıda bırakılır.
 - QEMU'da gerçek Tor ile ölçüldü: check.torproject.org çıkış IP'si 185.150.28.13 -> 185.220.101.14, giriş rölesi aynı. Farklı çıkış her seferinde GARANTİ değildir (röle seçimi rastgele).
 - Sınanmadı: istek sürerken basmak; kabukta o an süren bir `getir` yarıda kesilmez.
+
+## Güncelleme 22: gerçek sitelerde okunabilirlik
+
+- QEMU'da gerçek Tor ile denendi: DuckDuckGo araması, Hacker News, BBC Türkçe, metinpy.com açıldı. tr.wikipedia.org "istek otomatik" diyerek HTTP 429 verdi; engel aşılmaya çalışılmadı (tek deneme; çıkış rölesine bağlı olabilir).
+- Düzeltildi: satırlar en çok 110 sütun ve ortada; `<select>` seçenekleri metne dökülmüyor (form gönderiminde de yoklar, öncesinde de yoktu); yan yana menü bağlantıları arasında boşluk; yeni adrese geçince eski video ekrandan kalkıyor.
+- Bir DuckDuckGo isteği 111 sn sürdü (diğerleri 4-8 sn); nedeni incelenmedi.

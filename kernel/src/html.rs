@@ -195,6 +195,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
     let mut preda = false;
     let mut aktif_baglanti: Option<usize> = None;
     let mut bosluk_bekliyor = false;
+    let mut a_kapandi = false; // son metinden sonra bir bağlantı kapandı
     let mut formlar: Vec<Form> = Vec::new();
     let mut kontroller: Vec<Kontrol> = Vec::new();
     let mut dugme_acik = false;
@@ -231,7 +232,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                 continue;
             }
             match ad.as_str() {
-                "script" | "style" | "noscript" | "template" if !kapanis => {
+                "script" | "style" | "noscript" | "template" | "select" if !kapanis => {
                     atla = Some(ad);
                     continue;
                 }
@@ -241,7 +242,12 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
                     cikti.push('\n');
                 }
                 "a" => {
+                    // yan yana bağlantılar (menüler, sayfa içi olanlar da) birbirine yapışmasın
+                    if !kapanis && core::mem::take(&mut a_kapandi) {
+                        bosluk_bekliyor = true;
+                    }
                     if kapanis {
+                        a_kapandi = true;
                         if let Some(n) = aktif_baglanti.take() {
                             if isaretli {
                                 cikti.push(ISARET_SON);
@@ -462,6 +468,7 @@ fn cevir(html: &str, genislik: usize, taban: Option<(&str, &str)>, isaretli: boo
             continue;
         }
         for c in parca.chars() {
+            a_kapandi = false;
             if preda {
                 cikti.push(c);
             } else if c.is_whitespace() {
