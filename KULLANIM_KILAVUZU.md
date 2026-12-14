@@ -45,7 +45,7 @@ Kapanmazsa güç düğmesine basılı tut. USB belleği ancak kapandıktan sonra
 
 - Wi-Fi ve Realtek ağ kartı sürücüsü yok. İnternet için kablolu Intel (e1000 ailesi) gerekir.
 - Sonradan takılan USB cihazlar çalışmaz (klavye ve fare açılışta takılı olmalı). Hub arkasındakiler yalnızca sanal makinede denendi; sorun olursa klavyeyi doğrudan bilgisayara takın.
-- Tarayıcıda JavaScript ve CSS yok (bilinçli). Ses yalnızca MP4 videolarda çalar; mikrofon hiç kullanılmaz.
+- Tarayıcıda CSS desteği sınırlı; JavaScript varsayılan olarak kapalı (JS düğmesiyle açılır). Ses yalnızca MP4 videolarda çalar; mikrofon hiç kullanılmaz.
 - Tek pencere; yeniden boyutlandırma yok. Çizim işlemci ile yapılır (GPU yok), 4K'da yavaş olabilir.
 - Açılışlar arası kalıcı hiçbir şey yok (bilinçli: ağ/kimlik izi bırakmaz).
 
@@ -70,7 +70,7 @@ Gerçek donanımda ilk denemede bir şeylerin çalışmaması normaldir; fotoğr
 - Dock'taki **Tarayıcı** simgesiyle açılır. Önce **Bağlan** ile Tor'a bağlanın.
 - Üstteki kutuya adres (`torproject.org`) ya da arama sözcüğü yazıp Enter'a basın; arama DuckDuckGo ile yapılır.
 - Mavi bağlantılara tıklayın. **<** geri gider, yuvarlak ok sayfayı yeniler. Tekerlek, ok tuşları ve PgUp/PgDn kaydırır.
-- Sayfalar metin olarak gösterilir: stil ve JavaScript yoktur; resimler varsayılan olarak kapalıdır. Metin kutusuna tıklayıp yazın, Enter ya da yeşil düğme gönderir (onay kutusu ve açılır liste yoktur). Kiril, Yunan ve Vietnamca görünür; Arapça, Gürcüce, Çince, Japonca, Korece "?" görünür.
+- Sayfalar sadeleştirilmiş biçimde gösterilir (bkz. "Sayfa görünümü ve JavaScript"); resimler varsayılan olarak kapalıdır. Metin kutusuna tıklayıp yazın, Enter ya da yeşil düğme gönderir (onay kutusu ve açılır liste yoktur). Kiril, Yunan ve Vietnamca görünür; Arapça, Gürcüce, Çince, Japonca, Korece "?" görünür.
 - Yeni bir siteye ilk giriş yeni Tor devresi kurduğu için birkaç saniye, bazen daha uzun sürer; aynı siteye sonraki istekler 10 dakika boyunca aynı devreyi kullanır ve hızlanır.
 - Adres kutusunun sağındaki **Resim** düğmesi resimleri açar (yeşil = açık). Yalnızca JPEG ve PNG, sayfa başına en çok 8 resim. Her resim ayrı bir istektir: üçüncü taraf sunucular isteğinizi görür (çerez gönderilmez). Emin değilseniz kapalı bırakın.
 - **Yeni kimlik:** tarayıcıdaki düğme (ya da kabukta `yenikimlik`). Çerezleri, saklı Tor devrelerini, gezinti geçmişini, açık sayfayı ve inen videoyu bırakır; süren istekleri keser. Giriş rölesi aynı kalır. Siteye kendiniz giriş yaparsanız ya da aynı şeyleri yazarsanız yine tanınabilirsiniz.
