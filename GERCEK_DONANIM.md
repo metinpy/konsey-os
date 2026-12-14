@@ -28,7 +28,7 @@
 | Tanılama imajı | hazır | `tanilama_imaji.sh`: gerçek makinede ne bulunduğunu (CPU, PCI, ACPI, kesme yolu) sayfa sayfa ekrana yazar; hiçbir şeyi ağa/diske yazmaz. |
 
 **Sonuç (güncel):** Masaüstü, USB klavye/fare ve ağ tanılaması eklendi (QEMU'da ölçüldü). İmajı USB'ye yazıp açarsan çekirdeği, kabuğu ve (Intel e1000 ailesi kartlı bir makinede, şanslıysan) ağı
-görürsün. **Gerçek donanımda hiçbir parça denenmedi.** İlk adım olarak `tanilama_imaji.sh` imajını açıp raporu görmek
+görürsün. **Fujitsu E751 üzerinde açılış, masaüstü, klavye, touchpad, kablolu ağ ve Tor çalıştı; diğer parçalar ve diğer makineler denenmedi.** Aşağıdaki tablonun "denenmedi" notları bu denemeden önce yazıldı. İlk adım olarak `tanilama_imaji.sh` imajını açıp raporu görmek
 doğru yoldur; hangi sürücünün gerektiği orada çıkar.
 
 ## Gerçek donanıma gitmeden önce QEMU/VM'de deneme

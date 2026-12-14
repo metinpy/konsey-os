@@ -12,7 +12,7 @@ Dış bilgiler web aramasıyla (Aralık 2026) denetlendi; kaynaklar en altta. Do
 |---|---|---|---|---|
 | Ne | Sıfırdan Rust çekirdeği, Tor istemcisi dahil | Debian tabanlı canlı sistem, tüm trafik Tor'dan | İki sanal makine: Gateway (Tor) + Workstation | Xen ile bölmelendirilmiş masaüstü; Whonix şablonu var |
 | Olgunluk | Araştırma prototipi, v0.1.0 | 2026'da 7.x sürüm serisi, her ay/2 haftada güncelleme (7.12: 3 Eylül 2026) | 18 serisi güncel | 4.3 serisi desteklenen tek sürüm (4.3.2: 2 Ekim 2026) |
-| Gerçek donanım | **Denenmedi** | Geniş | Sanal makine/Qubes üzerinde | Seçili donanım listesi |
+| Gerçek donanım | Yalnızca Fujitsu E751 | Geniş | Sanal makine/Qubes üzerinde | Seçili donanım listesi |
 | Tarayıcı / uygulamalar | Yok (yalnızca metin görüntüleyici) | Tor Browser, e-posta, Electrum, ofis... | Tor Browser vb. tam Linux | Tam Linux uygulamaları |
 | Güvenlik denetimi | Yok | Üçüncü taraf denetimleri ve büyük topluluk incelemesi | Topluluk incelemesi | Uzun yıllık inceleme, güvenlik duyuru süreci (XSA vb.) |
 | Tor çıkış zorlaması | Tek çıkış noktası paket filtresi (`cikis.rs`): yalnızca Tor röleleri, DHCP, ARP | Güvenlik duvarı kuralları | Gateway/Workstation ayrımı | Ağ sanal makinesi + Whonix |

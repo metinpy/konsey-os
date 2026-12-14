@@ -1486,7 +1486,7 @@ fn sistem_satirlari() -> Vec<(String, u32)> {
     v.push((format!("Bellek: {} KiB kullanımda, {} KiB boş", kul / 1024, bos / 1024), GRI));
     let guvenli = saat_metni().1;
     v.push((format!("Saat kaynağı: {}", if guvenli { "doğrulanmış" } else { "donanım saati, güvenilmez" }), GRI));
-    v.push(("Araştırma sürümü: denetlenmedi, gerçek donanımda denenmedi.".to_string(), SARI));
+    v.push(("Araştırma sürümü: denetlenmedi, donanımda yalnızca E751 denendi.".to_string(), SARI));
     // uzun satırları kelimelerden böl (pencere taşmasın)
     let mut sonuc: Vec<(String, u32)> = Vec::new();
     for (s, r) in v {

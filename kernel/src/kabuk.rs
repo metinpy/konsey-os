@@ -342,7 +342,7 @@ impl Kabuk {
         yazdirln!("KonseyOS {} (Rust, sıfırdan; araştırma sürümü)", env!("CARGO_PKG_VERSION"));
         yazdirln!("Ekran: {}x{} {} (yazı ölçeği {}x); klavye: Türkçe Q", g, y, bicim, olcek);
         yazdirln!("Ağ: virtio-net + smoltcp; Tor: ntor, 3 atlamalı devre, imzalı uzlaşı; HTTPS: web kipi TLS 1.2/1.3");
-        yazdirln!("\x03Sınırlar: gerçek donanım denenmedi, kripto denetlenmedi, TLS parmak izi Tor Browser'a benzemiyor.\x02");
+        yazdirln!("\x03Sınırlar: gerçek donanımda yalnızca Fujitsu E751 denendi, kripto denetlenmedi, TLS parmak izi Tor Browser'a benzemiyor.\x02");
     }
 
     fn bellek() {

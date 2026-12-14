@@ -1,7 +1,7 @@
-# KonseyOS: yarın deneme kılavuzu
+# KonseyOS: kullanım ve deneme kılavuzu
 
-Bu bir **araştırma çekirdeği**dir. Denetlenmedi, gerçek donanımda hiç denenmedi, bugüne kadar yalnızca sanal makinede (QEMU) çalıştırıldı.
-Gerçek anonimlik gerektiren bir iş için KULLANMA. Amaç: yarın gerçek makinelerde ne çalışıyor, ne çalışmıyor görmek.
+Bu bir **araştırma çekirdeği**dir. Denetlenmedi, gerçek donanımda yalnızca Fujitsu E751 üzerinde denendi (açılış, klavye, touchpad, kablolu ağ, Tor).
+Gerçek anonimlik gerektiren bir iş için KULLANMA. Amaç: gerçek makinelerde ne çalışıyor, ne çalışmıyor görmek.
 
 ## Hangi imaj, hangi makine
 
@@ -12,7 +12,7 @@ Gerçek anonimlik gerektiren bir iş için KULLANMA. Amaç: yarın gerçek makin
 
 Önce bir de tanılama imajını (`konseyos-tanilama-*.img`, daha önce gönderilmişti) çalıştırmak istersen: makinede ne olduğunu sayfa sayfa yazar.
 
-## USB belleğe yazma (sen yap; ben yazmıyorum)
+## USB belleğe yazma 
 
 1. USB belleğin içindekiler silinecek. Önemli bir şey varsa yedekle.
 2. **Rufus** aç, aygıt olarak USB belleği seç (dahili diski DEĞİL), "Önyükleme seçimi" için imajı seç, yazma kipi olarak **DD Görüntüsü**.

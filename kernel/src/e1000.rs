@@ -4,7 +4,7 @@
 //!
 //! DURUM (dürüst): QEMU'nun e1000/e1000e taklitlerinde sınanır. GERÇEK I217-LM'de (Fujitsu Lifebook E754, 8086:153a)
 //! `nicsina` programıyla Linux altında sınandı: kurulum, bağlantı ve DHCP teklifi alındı (PHY adresi 2 çıktı). O sınamada
-//! kart daha önce Linux tarafından başlatılmıştı; SOĞUK açılışta çekirdeğin kendisiyle henüz denenmedi. 82579LM denenmedi.
+//! kart daha önce Linux tarafından başlatılmıştı; SOĞUK açılışta çekirdeğin kendisiyle henüz denenmedi. 82579LM (Fujitsu E751) üzerinde ağ ve Tor çalıştı.
 //! K1/ULP/EEE ince ayarları yoktur.
 use crate::{bellek::KareAyirici, gorev, pci, rng};
 use alloc::vec::Vec;
