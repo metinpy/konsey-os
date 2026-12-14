@@ -73,3 +73,9 @@ tam RAM silme yok (yalnızca bilinen gizli veriler silinir), kripto kütüphanel
 - virtio-net yalnızca eski (legacy) G/Ç arayüzüyle ve yoklama ile çalışıyor; gerçek ağ kartı/Wi-Fi sürücüsü yok.
 - Derleyici tarihe sabit (`nightly-2026-12-11`); tekrarlanabilir derleme aynı makinede doğrulandı.
 - Güvenlik denetimi yapılmadı.
+
+## Lisans
+
+KonseyOS GPL-3.0 ile dağıtılır (bkz. `LICENSE`). `vendor/` altındaki kod kendi lisansını korur:
+QuickJS (MIT, `vendor/quickjs/LICENSE`), AAC çözücü (Apache-2.0, `vendor/aac/LICENSE`).
+Ek harf bit eşlemleri Noto Sans Mono (SIL OFL) yazı tipinden üretilmiştir.
